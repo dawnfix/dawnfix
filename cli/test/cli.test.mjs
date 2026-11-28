@@ -253,7 +253,9 @@ test('init --node-version: the caller passes node-version to the fix job', () =>
   const wf = parse(readFileSync(join(dir, '.github/workflows/dawnfix.yml'), 'utf8'));
   assert.equal(wf.jobs.dawnfix.with['node-version'], '22');
   assert.equal(wf.jobs.dawnfix.with['install-command'], 'npm ci');
-  const reusable = parse(readFileSync(join(REPO_ROOT, 'public', '.github', 'workflows', 'dawnfix.yml'), 'utf8'));
+  // .github/workflows/ in the public repo; public/.github/workflows/ in the one it is cut from.
+  const published = join(REPO_ROOT, '.github', 'workflows', 'dawnfix.yml');
+  const reusable = parse(readFileSync(existsSync(published) ? published : join(REPO_ROOT, 'public', '.github', 'workflows', 'dawnfix.yml'), 'utf8'));
   for (const k of Object.keys(wf.jobs.dawnfix.with)) assert.ok(k in reusable.on.workflow_call.inputs, k);
   const bad = run(['init', '--dry-run', '--log-group', 'a', '--node-version', '22; rm -rf /'], { cwd: repo() });
   assert.equal(bad.code, 2);
