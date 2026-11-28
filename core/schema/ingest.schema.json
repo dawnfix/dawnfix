@@ -63,7 +63,7 @@
           "pr_url": {
             "oneOf": [
               { "type": "null" },
-              { "type": "string", "maxLength": 200, "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$" }
+              { "type": "string", "maxLength": 320, "pattern": "^(?!.*\\.\\.)https://(?:github\\.com/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/pull|gitlab\\.com/[A-Za-z0-9_.-]{1,100}(?:/[A-Za-z0-9_.-]{1,100}){1,20}/-/merge_requests|bitbucket\\.org/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/pull-requests)/[0-9]{1,20}$" }
             ]
           }
         }

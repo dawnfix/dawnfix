@@ -45,3 +45,25 @@ def test_pr_state_refused_key_and_http_base(capsys):
     assert http.calls == [] and "https" in capsys.readouterr().err
     assert run_report(env={"DAWNFIX_ENTERPRISE_KEY": "bad key!"}, ctx=CTX, http=http, pr_state="closed") == 0
     assert http.calls == []
+
+
+def test_a_gitlab_subgroup_project_and_a_bitbucket_repo_send_their_full_path_unchanged(tmp_path):
+    """CI_PROJECT_PATH of a project in a subgroup is group/sub/project: the header carries it whole,
+    and the merge request URL goes to /v1/prs as GitLab wrote it."""
+    (tmp_path / "ingest.json").write_text('{"schema":"dawnfix.ingest/1"}')
+    mr = "https://gitlab.com/example-group/platform/shop-api/-/merge_requests/7"
+    (tmp_path / "opened.json").write_text(json.dumps({"opened": [{"fingerprint": "1997f26556fdd1c5", "url": mr}]}))
+    gitlab = detect({"GITLAB_CI": "true", "CI_PROJECT_PATH": "example-group/platform/shop-api", "CI_PIPELINE_ID": "4242"})
+    http = FakeHttp({("POST", "/v1/ingest"): (201, {}), ("POST", "/v1/prs"): (200, {})})
+    assert run_report(env={"DAWNFIX_ENTERPRISE_KEY": ENTERPRISE}, ctx=gitlab, http=http, ingest=tmp_path / "ingest.json",
+                      opened=tmp_path / "opened.json") == 0
+    ingest, prs = http.calls
+    assert ingest["headers"]["X-Dawnfix-Repo"] == "example-group/platform/shop-api"
+    assert ingest["headers"]["X-Dawnfix-Run"] == "4242"
+    assert prs["headers"]["X-Dawnfix-Repo"] == "example-group/platform/shop-api"
+    assert json.loads(prs["body"])["pr_url"] == mr
+    bitbucket = detect({"BITBUCKET_BUILD_NUMBER": "12", "BITBUCKET_REPO_FULL_NAME": "example-workspace/my-repo"})
+    http = FakeHttp({("POST", "/v1/ingest"): (201, {})})
+    assert run_report(env={"DAWNFIX_ENTERPRISE_KEY": ENTERPRISE}, ctx=bitbucket, http=http,
+                      ingest=tmp_path / "ingest.json") == 0
+    assert http.calls[0]["headers"]["X-Dawnfix-Repo"] == "example-workspace/my-repo"
