@@ -17,7 +17,10 @@ itself: SSM Parameter Store, Secrets Manager, ECS task definition env and Lambda
   `ghp_…`, a PEM private key), holding a literal instead of a reference. Reported by
   name only.
 
-Names and metadata only. **Values are never printed or stored.** With
+Names and metadata only. **Values are never stored, printed or sent.** SSM parameter and
+Secrets Manager values are never read (the metadata policy cannot read them); the plain
+environment values of ECS task definitions and Lambda functions are returned by AWS with the
+metadata, and parity drops them in memory after checking for references and literal secrets. With
 `--compare-hashes` parity reads values, turns each into a salted SHA-256 (HMAC, fresh
 random salt per run) on arrival, and only ever reports "same" or "differs".
 
@@ -144,7 +147,8 @@ Read-only, and free to run:
 - **The composite action** below (or `parity check` in any CI). Fails the job on drift and
   writes the Markdown job summary. Nothing leaves the runner.
 - **The Dawnfix Parity workflow**, also free: call the reusable
-  `dawnfix/dawnfix/.github/workflows/parity.yml@v0` (the caller is in its header), or copy
+  `dawnfix/dawnfix/.github/workflows/parity.yml`, pinned to a release (its commit SHA with a
+  `# vX.Y.Z` comment; the caller is in its header), or copy
   `templates/github/workflows/dawnfix-parity.yml` (steps in its header, or give
   `prompts/parity-ci.md` to your coding agent): weekly (Mondays, before the
   digest) and on pushes to main touching `.parity.yml`, task definitions or IaC; one OIDC role

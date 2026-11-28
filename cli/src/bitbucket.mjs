@@ -2,6 +2,7 @@
 // at build time as its exact bytes; Bitbucket has no remote include), and the next steps (cloud
 // trust, Pipelines, deployment environments, secured deployment variables, the schedule).
 import TEMPLATE_BYTES from '../../templates/bitbucket/bitbucket-pipelines.yml';
+import { providerOverrides, roleNameOf } from './aws.mjs';
 import { scopeOverrides } from './scope.mjs';
 import { RAW, REPO_URL, TAG } from './version.mjs';
 
@@ -45,15 +46,15 @@ export function bitbucketNextSteps(a, repo, { wroteCi }) {
     '   identity provider URL and the audience (ari:cloud:bitbucket::workspace/<workspace UUID>). The repository',
     `   UUID (with its braces) is the "uuid" of GET https://api.bitbucket.org/2.0/repositories/${full}.`);
   if (a.cloud === 'aws') {
+    const provider = providerOverrides(a, { what: "this workspace's OIDC provider", readme: `${REPO_URL}/blob/${TAG}/infra/aws/README.md` });
     out.push(`${n++}. The read-only AWS role (CloudFormation; logs and alarms read only, trusts only ${full}'s pipelines):`,
       `   ${REPO_URL}/blob/${TAG}/infra/aws/dawnfix-read-role-bitbucket.yaml`,
       `   curl -fsSLO ${RAW}/infra/aws/dawnfix-read-role-bitbucket.yaml`,
       '   aws cloudformation deploy --template-file dawnfix-read-role-bitbucket.yaml \\',
       `     --stack-name dawnfix-read-${bb.slug} --capabilities CAPABILITY_NAMED_IAM \\`,
       `     --parameter-overrides Workspace=${bb.workspace} WorkspaceUuid=<workspace UUID, no braces> \\`,
-      `       RepositoryUuid='{<repository UUID>}' CreateOIDCProvider=true RoleName=dawnfix-read-${bb.slug} ${scopeOverrides(a)}`,
-      '   (The account has this workspace\'s OIDC provider already? CreateOIDCProvider=false and',
-      `   ExistingOIDCProviderArn=<its ARN>: ${REPO_URL}/blob/${TAG}/infra/aws/README.md)`,
+      `       RepositoryUuid='{<repository UUID>}' ${provider.args} RoleName=${roleNameOf(a, `dawnfix-read-${bb.slug}`)} ${scopeOverrides(a)}`,
+      ...provider.notes,
       `   Repository variables (Repository settings > Pipelines > Repository variables; not secured, not secrets):`,
       `   DAWNFIX_AWS_ROLE_ARN = ${a.awsRoleArn || `the RoleArn output of the stack dawnfix-read-${bb.slug}`}`,
       `   DAWNFIX_AWS_REGION = ${a.awsRegion}`);

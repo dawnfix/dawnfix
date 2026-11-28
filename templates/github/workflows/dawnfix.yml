@@ -26,6 +26,8 @@
 #   vars.DAWNFIX_GCP_WIF_PROVIDER    projects/<n>/locations/global/workloadIdentityPools/<pool>/providers/<p> (optional)
 #   vars.DAWNFIX_INSTALL_COMMAND     installs the project's dependencies before the fix agent
 #                                    runs, e.g. "npm ci" (optional)
+#   vars.DAWNFIX_NODE_VERSION        Node.js for the fix job, e.g. "22" (optional; default: .nvmrc,
+#                                    .node-version or package.json engines.node, else the runner's)
 #   vars.DAWNFIX_AUTONOMY            overrides `autonomy` of .dawnfix.yml (optional)
 #   vars.DAWNFIX_AI_MODEL            Claude model for the agent; default "sonnet"
 #   vars.DAWNFIX_AI_PROVIDER         the AI provider; "claude", the only one today (optional)
@@ -105,7 +107,7 @@ permissions: {}
 # CORE_REF is the fallback: a tag or commit SHA of github.com/dawnfix/dawnfix. When it is set,
 # dawnfix-core is installed from git at that ref and the instructions are loaded from it.
 env:
-  DAWNFIX_VERSION: "0.5.1"
+  DAWNFIX_VERSION: "0.5.2"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
 
 jobs:
@@ -425,6 +427,47 @@ jobs:
             echo "capped=false" >> "$GITHUB_OUTPUT"
             echo "budget=$budget" >> "$GITHUB_OUTPUT"
           fi
+
+      # The Node.js the project asks for, set up before its install command and the agent's
+      # test command: the node-version setting, else .nvmrc, .node-version or package.json
+      # (engines.node) at the repo root. Nothing found: the runner's default Node, as before.
+      # Outside the sandbox and before the agent starts, like the install step; no cache (a
+      # cache this job saved would outlive the agent's run).
+      - name: Node version
+        id: node
+        if: steps.cap.outputs.capped == 'false'
+        env:
+          NODE_VERSION_SETTING: ${{ vars.DAWNFIX_NODE_VERSION }}
+        run: |
+          version="" file=""
+          if [ -n "$NODE_VERSION_SETTING" ]; then
+            version="$NODE_VERSION_SETTING"
+            case "$version" in
+              *[!A-Za-z0-9.*^~=\<\>\ \|/-]*) echo "::error::node-version must be a Node version such as 22, 22.11.0 or lts/*, not '$version'"; exit 1 ;;
+            esac
+          else
+            for f in .nvmrc .node-version; do
+              if [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ]; then file="$f"; break; fi
+            done
+            if [ -z "$file" ] && [ -f package.json ] && [ ! -L package.json ] \
+                && jq -e '.engines.node | strings | length > 0' package.json > /dev/null 2>&1; then
+              file=package.json
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          if [ -n "$version" ]; then echo "Node: $version (the node-version setting)"
+          elif [ -n "$file" ]; then echo "Node: from $file"
+          else echo "Node: the runner's default (no node-version setting, .nvmrc, .node-version or engines.node)"
+          fi
+
+      - name: Set up Node
+        if: steps.cap.outputs.capped == 'false' && (steps.node.outputs.version != '' || steps.node.outputs.file != '')
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          node-version-file: ${{ steps.node.outputs.file }}
+          package-manager-cache: false
 
       # Runs before the agent, outside the sandbox, with normal network: the repo's install
       # command (npm ci, pip install -e ., ...), from the install-command setting.

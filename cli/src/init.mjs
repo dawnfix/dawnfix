@@ -10,6 +10,7 @@ import { parse as parseYaml } from 'yaml';
 import CONFIG_SCHEMA from '../../core/schema/config.schema.json';
 import { BB_DIAGNOSE_ONLY, BB_FIX_REFUSED, bitbucketNextSteps, FILE as BB_FILE, hasDawnfix as bbHasDawnfix, snippet as bbSnippet, TEMPLATE as BB_TEMPLATE } from './bitbucket.mjs';
 import { gitlabNextSteps, hasDawnfix, includeSnippet, renderGitlabCi } from './gitlab.mjs';
+import { GITHUB_ISSUER, GITLAB_ISSUER, bitbucketIssuer, oidcProvider, providerOverrides, roleNameOf } from './aws.mjs';
 import { oidcSubject, releaseSha, SUBJECT_PREFIX } from './github.mjs';
 import { detectCommands, detectRepo } from './repo.mjs';
 import { scopeOverrides, sharedAccountNote } from './scope.mjs';
@@ -41,7 +42,8 @@ Options:
                              bitbucket when origin is a GitLab or bitbucket.org remote)
   --cloud aws|gcp            Where the logs are (asked if missing; default aws)
   --aws-region REGION        Region of the log groups (default us-east-1)
-  --log-group NAME           CloudWatch log group to watch (repeatable)
+  --log-group NAME           CloudWatch log group to watch (repeatable). The role's log group
+                             patterns (LogGroupPrefix, LogGroupPrefix2-4) cover exactly these
   --alarms / --no-alarms     Also report CloudWatch alarms in ALARM (default: on when there is
                              no log group and no --alb). Without --alarm-prefix that is EVERY
                              alarm in the account: in an account shared with other
@@ -50,7 +52,8 @@ Options:
   --alb PATTERN              Load balancer 5xx, e.g. "app/my-lb/*" (load balancer and metric
                              reads cannot be scoped in IAM: account-wide)
   --aws-role-arn ARN         The read-only role, if it exists already (else a repo variable);
-                             written as role: in .dawnfix.yml and as aws-role-arn in the workflow
+                             written as role: in .dawnfix.yml and as aws-role-arn in the workflow;
+                             its name is the stack's RoleName
   --subject-prefix PREFIX    GitHub's immutable OIDC subject, repo:OWNER@ID/REPO@ID (init reads
                              it with gh when it can; it goes into the role's SubjectPrefix)
   --phi-mode                 phi_mode: true (no log text in issues, PRs or the digest)
@@ -63,6 +66,8 @@ Options:
                              Claude Code's sandbox can start, so plan and draft-pr are allowed
   --test-command CMD         The one command the fix agent may run (plan, draft-pr)
   --install-command CMD      Installs dependencies before the fix agent runs (plan, draft-pr)
+  --node-version VERSION     Node.js for the fix job, e.g. 22 (default: .nvmrc, .node-version or
+                             package.json engines.node of the repo, else the runner's Node)
   --schedule CRON            When the read job runs (default "17 * * * *", hourly)
   --ref REF                  Ref of dawnfix/dawnfix to call (GitHub). Default: this release,
                              ${TAG}, as its commit SHA (read with git ls-remote; the tag when
@@ -74,8 +79,9 @@ Options:
   --force                    Replace files that exist
   -h, --help                 This help
 
-DAWNFIX_OFFLINE=1 skips the two read-only lookups (git ls-remote of the release tag, gh api
-of the repo's OIDC subject format).
+DAWNFIX_OFFLINE=1 skips the three read-only lookups (git ls-remote of the release tag, gh api
+of the repo's OIDC subject format, aws iam list-open-id-connect-providers with your own AWS
+credentials, which picks CreateOIDCProvider or ExistingOIDCProviderArn for the role's stack).
 `;
 
 const OPTIONS = {
@@ -96,6 +102,7 @@ const OPTIONS = {
   autonomy: { type: 'string' },
   'test-command': { type: 'string' },
   'install-command': { type: 'string' },
+  'node-version': { type: 'string' },
   schedule: { type: 'string' },
   ref: { type: 'string' },
   enterprise: { type: 'boolean' },
@@ -167,6 +174,7 @@ export function renderCaller(a) {
     withLines.push(`aws-region: ${a.awsRegion} # STS region; keep it equal to region: in .dawnfix.yml`);
   } else withLines.push(`gcp-wif-provider: ${a.gcpWifProvider || '${{ vars.DAWNFIX_GCP_WIF_PROVIDER }}'}`);
   if (a.installCommand) withLines.push(`install-command: ${q(a.installCommand)}`);
+  if (a.nodeVersion) withLines.push(`node-version: ${q(a.nodeVersion)} # the fix job's Node`);
   const { ref, comment } = callerRef(a);
   return [
     `# Dawnfix (${REPO_URL}), written by \`npx dawnfix init\`. The jobs are in the`,
@@ -195,15 +203,15 @@ export function nextSteps(a, repo) {
   let n = 1;
   if (a.cloud === 'aws') {
     const subject = a.subjectPrefix ? ` \\\n       SubjectPrefix=${a.subjectPrefix}` : '';
+    const provider = providerOverrides(a, { what: "GitHub's OIDC provider", readme: `${REPO_URL}/blob/${TAG}/infra/aws/README.md` });
     out.push(`${n++}. The read-only AWS role (CloudFormation; logs and alarms read only, trusts only ${org}/${name} on ${repo.branch}):`,
       `   ${REPO_URL}/blob/${TAG}/infra/aws/dawnfix-read-role.yaml`,
       `   curl -fsSLO ${RAW}/infra/aws/dawnfix-read-role.yaml`,
       '   aws cloudformation deploy --template-file dawnfix-read-role.yaml \\',
       `     --stack-name dawnfix-read-${name} --capabilities CAPABILITY_NAMED_IAM --region ${a.awsRegion} \\`,
       `     --parameter-overrides GitHubOrg=${org} GitHubRepo=${name} Branch=${repo.branch} \\`,
-      `       CreateOIDCProvider=true RoleName=dawnfix-read-${name} ${scopeOverrides(a)}${subject}`,
-      `   (The account has GitHub's OIDC provider already? CreateOIDCProvider=false and`,
-      `   ExistingOIDCProviderArn=<its ARN>: ${REPO_URL}/blob/${TAG}/infra/aws/README.md)`);
+      `       ${provider.args} RoleName=${roleNameOf(a, `dawnfix-read-${name}`)} ${scopeOverrides(a)}${subject}`,
+      ...provider.notes);
     if (a.subjectKind === 'immutable') {
       out.push(`   This repo uses GitHub's immutable OIDC subject (${a.subjectPrefix}:...), so the trust needs SubjectPrefix.`);
     } else if (!a.subjectPrefix) {
@@ -228,7 +236,8 @@ export function nextSteps(a, repo) {
     '   gh secret set DAWNFIX_ENTERPRISE_KEY   # optional, Enterprise only: turns on hosted reporting',
     `${n++}. Try it locally first. The role trusts only GitHub Actions, so this dry run uses YOUR OWN`,
     `   ${a.cloud === 'aws' ? 'AWS credentials (AWS_PROFILE)' : 'Google credentials (gcloud auth application-default login)'}; it writes and sends nothing:`,
-    `   python3 -m venv ~/.cache/dawnfix/venv && ~/.cache/dawnfix/venv/bin/pip install "dawnfix${a.cloud === 'gcp' ? '[gcp]' : ''}==${VERSION}"`,
+    `   python3 -m venv ~/.cache/dawnfix/venv && ~/.cache/dawnfix/venv/bin/pip install --no-cache-dir "dawnfix${a.cloud === 'gcp' ? '[gcp]' : ''}==${VERSION}"`,
+    '   (pip says "No matching distribution" for a release published minutes ago? Wait a minute and run it again.)',
     '   ~/.cache/dawnfix/venv/bin/dawnfix tick --config .dawnfix.yml --state "$(mktemp -d)/state.json" --baseline --dry-run',
     `${n++}. Commit both files on a branch, open a pull request and merge it.`,
     `${n++}. gh workflow run dawnfix.yml -f dry_run=true   # in CI, with the read-only ${a.cloud === 'aws' ? 'role' : 'identity'}: prints exactly what would leave your account`,
@@ -299,6 +308,9 @@ export async function init(argv, io) {
           + 'in an account shared with other environments use --alarm-prefix or --no-alarms\n');
       }
       a.awsRoleArn = v['aws-role-arn'] || (await prompt('Read-only role ARN, if it exists (blank: set it up next)', ''));
+      // Does the account already hold this host's OIDC provider? (read-only, the user's own credentials)
+      a.oidcProvider = oidcProvider(gitlab ? GITLAB_ISSUER : bitbucket ? bitbucketIssuer(repo.bitbucket?.workspace || 'WORKSPACE') : GITHUB_ISSUER,
+        { env: io.env, cwd: repo.root });
       if (host === 'github') {
         a.subjectPrefix = v['subject-prefix'] || '';
         if (a.subjectPrefix && !SUBJECT_PREFIX.test(a.subjectPrefix)) {
@@ -329,6 +341,11 @@ export async function init(argv, io) {
     const fixes = a.autonomy !== 'diagnose';
     a.testCommand = v['test-command'] ?? (fixes ? await prompt('Test command the fix agent may run', guess.test) : guess.test);
     a.installCommand = v['install-command'] ?? (fixes ? await prompt('Install command before the fix agent runs', guess.install) : '');
+    a.nodeVersion = v['node-version'] || '';
+    if (a.nodeVersion && !/^[A-Za-z0-9.*^~=<>| /-]{1,40}$/.test(a.nodeVersion)) {
+      return fail(io, `--node-version must be a Node version such as 22, 22.11.0 or lts/*, not ${q(a.nodeVersion)}`);
+    }
+    if (a.nodeVersion && host !== 'github') return fail(io, '--node-version is for GitHub (the reusable workflow\'s node-version input)');
     if (a.autonomy === 'draft-pr' && !a.testCommand) {
       io.stderr('dawnfix init: draft-pr without a test command can only open issues (no failing test, no PR)\n');
     }

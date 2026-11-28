@@ -2,7 +2,9 @@
 
 Compares two AWS environments (for example dev and prod) read-only: SSM Parameter Store,
 Secrets Manager, ECS task definitions and Lambda env vars. Lists secrets that are unread,
-never rotated, overdue or orphaned. Names and metadata only, never values. Nothing is uploaded.
+never rotated, overdue or orphaned. Names and metadata only: SSM and Secrets Manager values
+are never read, and the plain ECS and Lambda env values AWS returns with the metadata are
+dropped in memory, never stored, printed or sent. Nothing is uploaded.
 
 ````text
 Create a skill named parity that checks config drift and secrets with Dawnfix Parity.

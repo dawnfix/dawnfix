@@ -4,6 +4,7 @@
 // the hash always matches the template published at this CLI's tag.
 import { createHash } from 'node:crypto';
 import TEMPLATE_BYTES from '../../templates/gitlab/dawnfix.gitlab-ci.yml';
+import { providerOverrides, roleNameOf } from './aws.mjs';
 import { scopeOverrides } from './scope.mjs';
 import { RAW, REPO_URL, TAG } from './version.mjs';
 
@@ -56,15 +57,15 @@ export function gitlabNextSteps(a, repo, { wroteCi }) {
   const out = ['Next steps. You run these; dawnfix never asks for or stores a secret.', ''];
   let n = 1;
   if (a.cloud === 'aws') {
+    const provider = providerOverrides(selfManaged ? {} : a, { what: 'the GitLab OIDC provider', readme: `${REPO_URL}/blob/${TAG}/infra/aws/README.md` });
     out.push(`${n++}. The read-only AWS role (CloudFormation; logs and alarms read only, trusts only ${gl.path} on ${b}):`,
       `   ${REPO_URL}/blob/${TAG}/infra/aws/dawnfix-read-role-gitlab.yaml`,
       `   curl -fsSLO ${RAW}/infra/aws/dawnfix-read-role-gitlab.yaml`,
       '   aws cloudformation deploy --template-file dawnfix-read-role-gitlab.yaml \\',
       `     --stack-name dawnfix-read-${name} --capabilities CAPABILITY_NAMED_IAM \\`,
       `     --parameter-overrides ProjectPath=${gl.path} Branch=${b} \\`,
-      `       CreateOIDCProvider=true RoleName=dawnfix-read-${name} ${scopeOverrides(a)}${selfManaged ? ` GitLabUrl=https://${gl.host}` : ''}`,
-      '   (The account has the GitLab OIDC provider already? CreateOIDCProvider=false and',
-      `   ExistingOIDCProviderArn=<its ARN>: ${REPO_URL}/blob/${TAG}/infra/aws/README.md)`);
+      `       ${provider.args} RoleName=${roleNameOf(a, `dawnfix-read-${name}`)} ${scopeOverrides(a)}${selfManaged ? ` GitLabUrl=https://${gl.host}` : ''}`,
+      ...provider.notes);
     if (a.awsRoleArn) out.push(`   glab variable set DAWNFIX_AWS_ROLE_ARN --value "${a.awsRoleArn}"`);
     else {
       out.push(`   glab variable set DAWNFIX_AWS_ROLE_ARN --value "$(aws cloudformation describe-stacks --stack-name dawnfix-read-${name} \\`,

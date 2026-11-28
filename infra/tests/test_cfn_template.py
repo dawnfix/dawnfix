@@ -144,10 +144,40 @@ def test_policy_covers_what_core_calls(t):
         assert needed in granted
 
 
-def test_log_reads_are_scoped_by_prefix(t):
+def _arn(param):
+    return {"Fn::Sub": "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:${%s}" % param}
+
+
+def test_log_reads_are_scoped_by_up_to_four_prefixes(t):
     scoped = next(st for st in _policy_actions(t) if st["Sid"] == "ReadLogEventsInScope")
-    assert scoped["Resource"] == {
-        "Fn::Sub": "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:${LogGroupPrefix}"}
+    # LogGroupPrefix always; LogGroupPrefix2-4 only when set (AWS::NoValue drops the entry).
+    assert scoped["Resource"] == [_arn("LogGroupPrefix")] + [
+        {"Fn::If": [f"HasLogGroupPrefix{n}", _arn(f"LogGroupPrefix{n}"), {"Ref": "AWS::NoValue"}]} for n in (2, 3, 4)]
+    for n in (2, 3, 4):
+        assert t["Conditions"][f"HasLogGroupPrefix{n}"] == {"Fn::Not": [{"Fn::Equals": [{"Ref": f"LogGroupPrefix{n}"}, ""]}]}
+
+
+def test_extra_prefixes_are_optional_patterns_ending_in_star(t):
+    # Backwards compatible: LogGroupPrefix alone, default "*", works as in 0.5.1.
+    assert t["Parameters"]["LogGroupPrefix"]["Default"] == "*"
+    for n in (2, 3, 4):
+        p = t["Parameters"][f"LogGroupPrefix{n}"]
+        assert p["Default"] == ""
+        rx = re.compile(p["AllowedPattern"])
+        assert rx.fullmatch("") and rx.fullmatch("/aws/lambda/qc-*") and rx.fullmatch("/ecs/qc/*")
+        assert not rx.fullmatch("/ecs/qc/api") and not rx.fullmatch("a,b*") and not rx.fullmatch("a* b*")
+
+
+def test_extra_prefixes_refuse_a_wildcard_first_prefix(t):
+    rule = t["Rules"]["ExtraLogGroupPrefixesNeedANarrowFirst"]
+    assert rule["RuleCondition"] == {"Fn::Or": [
+        {"Fn::Not": [{"Fn::Equals": [{"Ref": f"LogGroupPrefix{n}"}, ""]}]} for n in (2, 3, 4)]}
+    assert rule["Assertions"][0]["Assert"] == {"Fn::Not": [{"Fn::Equals": [{"Ref": "LogGroupPrefix"}, "*"]}]}
+
+
+def test_every_parameter_is_in_a_group(t):
+    grouped = {p for g in t["Metadata"]["AWS::CloudFormation::Interface"]["ParameterGroups"] for p in g["Parameters"]}
+    assert grouped == set(t["Parameters"])
 
 
 def test_outputs(t):

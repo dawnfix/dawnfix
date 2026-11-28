@@ -10,7 +10,7 @@ Metadata:
       - Label: { default: "Agency access (cross-account, with External ID)" }
         Parameters: [AgencyPrincipalArn, ExternalId]
       - Label: { default: "Or: this account's own GitHub Actions (OIDC)" }
-        Parameters: [GitHubOrg, GitHubRepo, Branch, CreateOIDCProvider, ExistingOIDCProviderArn]
+        Parameters: [GitHubOrg, GitHubRepo, Branch, SubjectPrefix, CreateOIDCProvider, ExistingOIDCProviderArn]
       - Label: { default: "Role" }
         Parameters: [RoleName, AllowCostExplorer]
     ParameterLabels:
@@ -49,6 +49,15 @@ Parameters:
     Type: String
     Default: main
     AllowedPattern: "^[A-Za-z0-9_./-]{1,255}$"
+  SubjectPrefix:
+    Type: String
+    Default: ""
+    Description: >-
+      Only when the repository uses GitHub's immutable OIDC subject (gh api
+      repos/ORG/REPO/actions/oidc/customization/sub shows "use_immutable_subject": true): its
+      sub_claim_prefix, repo:ORG@ORG_ID/REPO@REPO_ID, which then replaces repo:ORG/REPO in the trust.
+    AllowedPattern: "^(repo:[A-Za-z0-9][A-Za-z0-9-]{0,38}@[0-9]{1,20}/[A-Za-z0-9_.-]{1,100}@[0-9]{1,20})?$"
+    ConstraintDescription: "empty, or repo:ORG@ORG_ID/REPO@REPO_ID (the sub_claim_prefix GitHub reports)"
   CreateOIDCProvider:
     Type: String
     Default: "false"
@@ -100,6 +109,7 @@ Conditions:
   UseGitHub: !Not [!Equals [!Ref GitHubRepo, ""]]
   CreateProvider: !And [!Condition UseGitHub, !Equals [!Ref CreateOIDCProvider, "true"]]
   CostExplorer: !Equals [!Ref AllowCostExplorer, "true"]
+  HasSubjectPrefix: !Not [!Equals [!Ref SubjectPrefix, ""]]
 
 Resources:
   GitHubOIDCProvider:
@@ -142,7 +152,10 @@ Resources:
               Condition:
                 StringEquals:
                   token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                  token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubOrg}/${GitHubRepo}:ref:refs/heads/${Branch}"
+                  # repo:ORG/REPO, or the immutable form repo:ORG@ID/REPO@ID (SubjectPrefix).
+                  token.actions.githubusercontent.com:sub: !Sub
+                    - "${Repo}:ref:refs/heads/${Branch}"
+                    - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
             - !Ref AWS::NoValue
       Policies:
         - PolicyName: fleet-read-only

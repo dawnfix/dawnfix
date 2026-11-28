@@ -15,10 +15,14 @@
 #   permissions: { contents: read }
 #   jobs:
 #     flare:
-#       uses: dawnfix/dawnfix/.github/workflows/flare.yml@v0
+#       uses: dawnfix/dawnfix/.github/workflows/flare.yml@<commit SHA> # vX.Y.Z (pin the release)
 #       secrets:
 #         FLARE_CLOUDFLARE_API_TOKEN: ${{ secrets.FLARE_CLOUDFLARE_API_TOKEN }}
 #         DAWNFIX_ENTERPRISE_KEY: ${{ secrets.DAWNFIX_ENTERPRISE_KEY }}   # optional
+#
+# Pin the caller to a release: its commit SHA with the tag as a comment (git ls-remote
+# https://github.com/dawnfix/dawnfix refs/tags/vX.Y.Z prints it), or the tag vX.Y.Z.
+# @v0 is a moving tag that follows every 0.x release; use it only on purpose.
 #
 # The copy-it-yourself form is templates/github/workflows/dawnfix-flare.yml: the same job,
 # reading repository variables where this reads inputs.
@@ -84,7 +88,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job runs flare/dist/cli.js from the tag
 # v<DAWNFIX_VERSION>. CORE_REF is the fallback: another tag or commit SHA to run it from.
 env:
-  DAWNFIX_VERSION: "0.5.1"
+  DAWNFIX_VERSION: "0.5.2"
   CORE_REF: ${{ inputs.core-ref }}
 
 jobs:

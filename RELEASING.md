@@ -11,8 +11,8 @@ A release is a tag `vX.Y.Z` on this repo. `.github/workflows/release.yml` then:
    exchanges its short-lived GitHub OIDC token for an upload token. npm also gets signed
    provenance (`npm publish --provenance`);
 5. moves the major tag (`v0`) to the release, **in the same workflow, after both packages
-   are published**. Callers use `dawnfix/dawnfix/.github/workflows/dawnfix.yml@v0`, and that
-   workflow installs `dawnfix==<its version>` from PyPI, so `v0` must never point at a
+   are published**. Callers that opt in to `@v0` (most pin the release commit SHA) get the release
+   through it, and each workflow installs `dawnfix==<its version>` from PyPI, so `v0` must never point at a
    release whose package is not on PyPI yet. A failed publish leaves `v0` where it was. To
    move it by hand instead: `git tag -f v0 vX.Y.Z && git push -f origin v0`.
 

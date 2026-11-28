@@ -1,9 +1,12 @@
 // The role's scope parameters from what init was told, for every host's next steps: the
-// narrowest LogGroupPrefix that still covers the log groups, and AlarmNamePrefix when alarms
-// are limited by a prefix. And the lines that say what stays account-wide.
+// smallest set of log group patterns (LogGroupPrefix, LogGroupPrefix2-4) that covers the log
+// groups without reaching past them, and AlarmNamePrefix when alarms are limited by a prefix.
+// And the lines that say what stays account-wide.
 
 const LOG_GROUP_PREFIX = /^[A-Za-z0-9_./#-]*\*$/; // the template's AllowedPattern
 const ALARM_NAME_PREFIX = /^[A-Za-z0-9_./#:+=@-]{1,200}$/; // likewise
+/** The template's log group pattern parameters, in order. */
+export const PREFIX_PARAMS = ['LogGroupPrefix', 'LogGroupPrefix2', 'LogGroupPrefix3', 'LogGroupPrefix4'];
 
 function commonPrefix(names) {
   if (!names.length) return '';
@@ -12,23 +15,63 @@ function commonPrefix(names) {
   return p;
 }
 
-/** The LogGroupPrefix value: the log groups' common prefix and *, or * when they have none. */
-export function logGroupPrefix(logGroups = []) {
-  const p = `${commonPrefix(logGroups)}*`;
-  return LOG_GROUP_PREFIX.test(p) ? p : '*';
+/** Drops each pattern another one already covers; sorted, so the output is stable. */
+function dedupe(stems) {
+  const sorted = [...new Set(stems)].sort();
+  return sorted.filter((s) => !sorted.some((o) => o !== s && s.startsWith(o)));
 }
 
-/** ` LogGroupPrefix='..'[ AlarmNamePrefix='..']` for aws cloudformation deploy. */
+/**
+ * The log group patterns for the role, at most PREFIX_PARAMS.length of them. Each log group
+ * is its own pattern (NAME*: the group and its streams), so /ecs/qc/api and
+ * /aws/lambda/qc-billing stay two patterns instead of widening to "/*" (which, in an account
+ * shared with production, reads production too). Only past four patterns are the closest two
+ * merged into their common prefix, and `merged` says so. No log groups, or a name the
+ * template cannot take: ["*"].
+ */
+export function logGroupPatterns(logGroups = []) {
+  const stems = logGroups.map((g) => String(g).replace(/\*$/, ''));
+  if (!stems.length || stems.some((s) => !LOG_GROUP_PREFIX.test(`${s}*`))) return { patterns: ['*'], merged: false };
+  let set = dedupe(stems);
+  let merged = false;
+  while (set.length > PREFIX_PARAMS.length) {
+    let best = null;
+    for (let i = 0; i < set.length; i++) {
+      for (let j = i + 1; j < set.length; j++) {
+        const c = commonPrefix([set[i], set[j]]);
+        if (!best || c.length > best.c.length) best = { i, j, c };
+      }
+    }
+    set = dedupe([...set.filter((_, k) => k !== best.i && k !== best.j), best.c]);
+    merged = true;
+  }
+  const patterns = set.map((s) => `${s}*`);
+  return { patterns: patterns.includes('*') ? ['*'] : patterns, merged };
+}
+
+/** The LogGroupPrefix value alone (the first pattern); kept for callers of 0.5.1. */
+export function logGroupPrefix(logGroups = []) {
+  return logGroupPatterns(logGroups).patterns[0];
+}
+
+/** ` LogGroupPrefix='..'[ LogGroupPrefix2='..' ...][ AlarmNamePrefix='..']` for aws cloudformation deploy. */
 export function scopeOverrides(a) {
-  let s = `LogGroupPrefix='${logGroupPrefix(a.logGroups)}'`;
+  const { patterns } = logGroupPatterns(a.logGroups);
+  let s = patterns.map((p, i) => `${PREFIX_PARAMS[i]}='${p}'`).join(' ');
   if (a.alarms && a.alarmPrefix && ALARM_NAME_PREFIX.test(a.alarmPrefix)) s += ` AlarmNamePrefix='${a.alarmPrefix}'`;
   return s;
 }
 
-/** What the role can read beyond the log groups: for accounts shared with other environments. */
+/** What the role can read: its log group patterns, and what stays account-wide (shared accounts). */
 export function sharedAccountNote(a) {
-  const out = ['   Shared account (other environments, e.g. production, in the same AWS account)? The role reads'];
-  out.push(`   log groups matching LogGroupPrefix only${a.alarms ? (a.alarmPrefix ? ', alarms named ' + a.alarmPrefix + '* only' : ', but EVERY alarm in the account (--alarm-prefix or --no-alarms)') : ''}.`);
+  const { patterns, merged } = logGroupPatterns(a.logGroups);
+  const out = [`   Log groups the role may read: ${patterns.join(', ')}${patterns[0] === '*' ? ' (every log group in the account)' : ''}.`];
+  if (merged) {
+    out.push(`   More than ${PREFIX_PARAMS.length} log group families: the closest were merged into a common prefix. Check that no`,
+      '   pattern above reaches another environment\'s log groups (verify_readonly.py --outside-log-group).');
+  }
+  out.push('   Shared account (other environments, e.g. production, in the same AWS account)? The role reads');
+  out.push(`   log groups matching those patterns only${a.alarms ? (a.alarmPrefix ? ', alarms named ' + a.alarmPrefix + '* only' : ', but EVERY alarm in the account (--alarm-prefix or --no-alarms)') : ''}.`);
   out.push('   Load balancer and metric reads (alb) cannot be scoped in IAM: they are account-wide.');
   return out;
 }

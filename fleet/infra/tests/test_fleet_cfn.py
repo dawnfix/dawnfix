@@ -122,8 +122,24 @@ def test_github_trust_pins_audience_and_subject(client):
     gh = [s for s in _statements(trust) if s.get("Sid") == "GitHubOIDCThisRepoOnly"][0]
     eq = gh["Condition"]["StringEquals"]
     assert eq["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
-    assert eq["token.actions.githubusercontent.com:sub"] == {
-        "Fn::Sub": "repo:${GitHubOrg}/${GitHubRepo}:ref:refs/heads/${Branch}"}
+    assert eq["token.actions.githubusercontent.com:sub"] == SUB
+
+
+# repo:ORG/REPO, or GitHub's immutable subject repo:ORG@ID/REPO@ID when SubjectPrefix is set.
+SUB = {"Fn::Sub": ["${Repo}:ref:refs/heads/${Branch}", {"Repo": {"Fn::If": [
+    "HasSubjectPrefix", {"Ref": "SubjectPrefix"}, {"Fn::Sub": "repo:${GitHubOrg}/${GitHubRepo}"}]}}]}
+
+
+@pytest.mark.parametrize("name", ["client", "hub"])
+def test_immutable_subject_prefix(name):
+    t = cfn_yaml.load(CLIENT if name == "client" else HUB)
+    rx = re.compile(t["Parameters"]["SubjectPrefix"]["AllowedPattern"])
+    assert rx.fullmatch("") and rx.fullmatch("repo:example-org@12345678/ops@987654321")
+    assert not rx.fullmatch("repo:example-org/ops") and not rx.fullmatch("repo:a@1/*")
+    assert t["Conditions"]["HasSubjectPrefix"] == {"Fn::Not": [{"Fn::Equals": [{"Ref": "SubjectPrefix"}, ""]}]}
+    if name == "hub":
+        (st,) = t["Resources"]["HubRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+        assert st["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"] == SUB
 
 
 def test_hub_can_only_assume_the_client_read_role():

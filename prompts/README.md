@@ -15,7 +15,8 @@ chat, nothing changed without your yes.
 
 Each prompt installs the Python tools from PyPI (`pip install dawnfix`, one package for
 every CLI) or runs `npx dawnfix`; the workflows are the reusable ones in
-github.com/dawnfix/dawnfix (`.github/workflows/`), called at `@v0` or a pinned release.
+github.com/dawnfix/dawnfix (`.github/workflows/`), called at a pinned release (the tag's commit
+SHA with a `# vX.Y.Z` comment; `@v0` is a moving tag, only on purpose).
 Nothing here needs a license key. The optional Enterprise key (`DAWNFIX_ENTERPRISE_KEY`)
 only turns on hosted reporting at https://dawnfix.dev (see https://dawnfix.dev/pricing).
 

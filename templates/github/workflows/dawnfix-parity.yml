@@ -10,7 +10,8 @@
 # config, task definitions or IaC: `parity check` between two environments, read-only.
 #
 # The copy-it-yourself form. The short way is the reusable workflow
-# dawnfix/dawnfix/.github/workflows/parity.yml@v0, which runs exactly this job; below the
+# dawnfix/dawnfix/.github/workflows/parity.yml (pinned to a release: its commit SHA # vX.Y.Z,
+# not the moving @v0), which runs exactly this job; below the
 # marker line this file is kept equal to it.
 #
 # Setup (parity/README.md, or prompts/parity-ci.md for a coding agent): copy this file to
@@ -36,7 +37,11 @@
 #
 # What goes where:
 #   - Key, parameter, secret and function names: only in this job's summary, in GitHub.
-#   - Values: never read (no --compare-hashes here; the metadata policy cannot read them).
+#   - Values: SSM parameter and Secrets Manager values are never read (no --compare-hashes
+#     here; the metadata policy cannot read them). Plain environment values of ECS task
+#     definitions and Lambda functions are returned by AWS with the metadata
+#     (ecs:DescribeTaskDefinition, lambda:ListFunctions): parity drops them in memory, and
+#     never stores, prints or sends them.
 #   - The hosted service gets $OUT/parity-ingest.json (dawnfix.parity/1,
 #     parity/schema/parity-ingest.schema.json): counts per finding kind and per inventory
 #     flag and a hashed environment-pair id, printed in the log before it is sent.
@@ -74,7 +79,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job installs dawnfix==DAWNFIX_VERSION (core
 # and parity) from PyPI. CORE_REF is the fallback: a tag or commit SHA to install from git.
 env:
-  DAWNFIX_VERSION: "0.5.1"
+  DAWNFIX_VERSION: "0.5.2"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
 
 jobs:
