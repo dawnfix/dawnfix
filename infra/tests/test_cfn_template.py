@@ -31,8 +31,8 @@ def test_top_level(t):
     assert t["AWSTemplateFormatVersion"] == "2010-09-09"
     assert set(t) <= {"AWSTemplateFormatVersion", "Description", "Metadata", "Parameters",
                       "Rules", "Conditions", "Resources", "Outputs"}
-    assert {"GitHubOrg", "GitHubRepo", "Branch", "Environment", "CreateOIDCProvider",
-            "ExistingOIDCProviderArn", "LogGroupPrefix"} <= set(t["Parameters"])
+    assert {"GitHubOrg", "GitHubRepo", "Branch", "Environment", "SubjectPrefix", "CreateOIDCProvider",
+            "ExistingOIDCProviderArn", "LogGroupPrefix", "AlarmNamePrefix"} <= set(t["Parameters"])
     assert t["Parameters"]["Branch"]["Default"] == "main"
     assert t["Parameters"]["LogGroupPrefix"]["Default"] == "*"
     assert t["Parameters"]["CreateOIDCProvider"]["AllowedValues"] == ["true", "false"]
@@ -53,6 +53,10 @@ def test_references_resolve(t):
         if "Fn::Sub" in node and isinstance(node["Fn::Sub"], str):
             for var in re.findall(r"\$\{([^}!]+)\}", node["Fn::Sub"]):
                 assert var in names, var
+        if "Fn::Sub" in node and isinstance(node["Fn::Sub"], list):
+            text, local = node["Fn::Sub"]
+            for var in re.findall(r"\$\{([^}!]+)\}", text):
+                assert var in names or var in local, var
     for name, res in t["Resources"].items():
         if "Condition" in res:
             assert res["Condition"] in conditions, name
@@ -86,8 +90,10 @@ def test_trust_policy(t):
     assert eq["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
     sub = eq["token.actions.githubusercontent.com:sub"]["Fn::If"]
     assert sub[0] == "HasEnvironment"
-    assert sub[1] == {"Fn::Sub": "repo:${GitHubOrg}/${GitHubRepo}:environment:${Environment}"}
-    assert sub[2] == {"Fn::Sub": "repo:${GitHubOrg}/${GitHubRepo}:ref:refs/heads/${Branch}"}
+    repo = {"Repo": {"Fn::If": ["HasSubjectPrefix", {"Ref": "SubjectPrefix"},
+                                {"Fn::Sub": "repo:${GitHubOrg}/${GitHubRepo}"}]}}
+    assert sub[1] == {"Fn::Sub": ["${Repo}:environment:${Environment}", repo]}
+    assert sub[2] == {"Fn::Sub": ["${Repo}:ref:refs/heads/${Branch}", repo]}
     # No StringLike anywhere: the sub is an exact match.
     assert "StringLike" not in st["Condition"]
     provider = t["Resources"]["GitHubOIDCProvider"]
@@ -102,15 +108,29 @@ def _policy_actions(t):
 
 def test_policy_is_exactly_the_read_set(t):
     actions = sorted(a for st in _policy_actions(t) for a in st["Action"])
-    assert actions == sorted([
-        "logs:FilterLogEvents", "logs:GetLogEvents", "logs:StartQuery",
-        "logs:Describe*", "logs:StopQuery", "logs:GetQueryResults",
-        "cloudwatch:DescribeAlarms", "cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics",
-        "cloudwatch:ListMetrics",
-        "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeTargetGroups",
-        "elasticloadbalancing:DescribeTargetHealth",
-    ])
+    # Exactly what core calls: no Logs Insights, no logs:Describe*, nothing core does not use.
+    assert actions == sorted(vr.REQUIRED_READ_ACTIONS)
     assert all(st["Effect"] == "Allow" and "NotAction" not in st for st in _policy_actions(t))
+    assert not [a for a in actions if any(x.lower() == a.lower() for x in vr.CROSS_SCOPE_READS)]
+
+
+def test_alarms_scoped_by_prefix_when_given(t):
+    st = next(st for st in _policy_actions(t) if st["Sid"] == "AlarmsInScope")
+    assert st["Action"] == ["cloudwatch:DescribeAlarms"]
+    assert st["Resource"] == {"Fn::If": ["HasAlarmPrefix", {
+        "Fn::Sub": "arn:${AWS::Partition}:cloudwatch:*:${AWS::AccountId}:alarm:${AlarmNamePrefix}*"}, "*"]}
+    rx = re.compile(t["Parameters"]["AlarmNamePrefix"]["AllowedPattern"])
+    assert rx.fullmatch("") and rx.fullmatch("qc-") and rx.fullmatch("my-app/qc/")
+    assert not rx.fullmatch("qc-*") and not rx.fullmatch("a b")
+
+
+def test_subject_prefix_accepts_the_immutable_form_only(t):
+    rx = re.compile(t["Parameters"]["SubjectPrefix"]["AllowedPattern"])
+    assert rx.fullmatch("")
+    assert rx.fullmatch("repo:example-org@12345678/my-app@987654321")
+    for bad in ("repo:example-org/my-app", "repo:*@1/x@2", "repo:a@1/b@2:ref:refs/heads/main",
+                "repo:a@1/*", "example-org@12345678/x@1"):
+        assert not rx.fullmatch(bad), bad
 
 
 def test_policy_passes_the_verifier_scan(t):

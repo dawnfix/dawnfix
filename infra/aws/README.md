@@ -5,14 +5,58 @@ repository** can assume through GitHub OIDC. No access keys exist anywhere.
 
 | What | Value |
 |---|---|
-| Trust | `token.actions.githubusercontent.com`, `aud = sts.amazonaws.com`, `sub = repo:ORG/REPO:ref:refs/heads/BRANCH` (or `repo:ORG/REPO:environment:NAME` when `Environment` is set). Exact match, no wildcards |
-| Logs | `FilterLogEvents`, `GetLogEvents`, `StartQuery` on log groups matching `LogGroupPrefix` (default `*`); `Describe*`, `StopQuery`, `GetQueryResults` on `*` |
-| CloudWatch | `DescribeAlarms`, `GetMetricData`, `GetMetricStatistics`, `ListMetrics` |
-| ELB | `DescribeLoadBalancers`, `DescribeTargetGroups`, `DescribeTargetHealth` |
+| Trust | `token.actions.githubusercontent.com`, `aud = sts.amazonaws.com`, `sub = repo:ORG/REPO:ref:refs/heads/BRANCH` (or `repo:ORG/REPO:environment:NAME` when `Environment` is set; `SubjectPrefix` replaces `repo:ORG/REPO` for the immutable subject, below). Exact match, no wildcards |
+| Logs | `FilterLogEvents` on log groups matching `LogGroupPrefix` (default `*`). Nothing else: no Logs Insights, no `logs:Describe*` |
+| CloudWatch | `DescribeAlarms` (on alarms named `AlarmNamePrefix*` when that is set, else every alarm), `GetMetricData` (account-wide: it takes no resource) |
+| ELB | `DescribeLoadBalancers`, `DescribeTargetGroups` (account-wide: they take no resource) |
 | Session | `MaxSessionDuration` 3600 s; the workflow asks for 900 s |
 | Output | `RoleArn`: put it in the repo variable `DAWNFIX_AWS_ROLE_ARN` and in `role:` of `.dawnfix.yml` |
 
-Nothing else: no S3, no Secrets Manager, no SSM, no writes of any kind.
+Nothing else: no S3, no Secrets Manager, no SSM, no writes of any kind. These are exactly the
+five calls dawnfix-core makes (`core/src/dawnfix_core/sources/aws.py`; its client allowlist
+refuses any other before the request is built).
+
+**Changed in 0.5.1 (security).** The role of 0.5.0 and earlier also granted `logs:StartQuery`,
+`logs:StopQuery`, `logs:GetQueryResults` and `logs:Describe*` on `*`. `GetQueryResults` cannot be
+scoped to a log group, so with `logs:DescribeQueries` the role could list and read the results of
+any principal's Logs Insights queries in the account, past `LogGroupPrefix`. Dawnfix never called
+them. Update the stack with the 0.5.1 template (`aws cloudformation deploy` with the same stack
+name and parameters); `verify_readonly.py` 0.5.1 refuses a role that still has them. The same
+holds for the GitLab and Bitbucket templates, and `GetLogEvents`, `GetMetricStatistics`,
+`ListMetrics` and `DescribeTargetHealth`, which core does not call either, are gone too.
+
+## An account shared with other environments
+
+When the account also holds production (or any environment Dawnfix should not see), know what
+IAM can narrow and what it cannot:
+
+- Logs: `LogGroupPrefix` (for example `/ecs/qc-*`). `npx dawnfix init` prints the common prefix
+  of the log groups you name.
+- Alarms: `alarms: true` reads every alarm in ALARM in the account. Set `alarm_prefix` in
+  `.dawnfix.yml` (`init --alarm-prefix`) and the same value as `AlarmNamePrefix` here, which
+  scopes `cloudwatch:DescribeAlarms` to `arn:...:alarm:<prefix>*` (the IAM reference lists the
+  alarm resource for DescribeAlarms; core then calls it with that `AlarmNamePrefix`). Check it
+  with the CI dry run: an `AccessDenied` on the AWS source means your account evaluates it
+  differently; then leave `AlarmNamePrefix` empty and keep `alarm_prefix`, or turn alarms off.
+- Load balancers (`alb`): `DescribeLoadBalancers`, `DescribeTargetGroups` and `GetMetricData`
+  take no resource, so the role can list every load balancer and read any metric in the account.
+  Leave `alb` out if that is not acceptable.
+
+## GitHub's immutable OIDC subject
+
+A repository can switch its OIDC tokens to the immutable subject
+(`gh api repos/ORG/REPO/actions/oidc/customization/sub` shows `"use_immutable_subject": true`).
+Its tokens then say `repo:ORG@ORG_ID/REPO@REPO_ID:ref:refs/heads/BRANCH`, which the default
+trust never matches. Pass the `sub_claim_prefix` GitHub reports as `SubjectPrefix`:
+
+```sh
+--parameter-overrides GitHubOrg=Example GitHubRepo=my-app Branch=main \
+    SubjectPrefix=repo:Example@12345678/my-app@987654321 ...
+```
+
+`npx dawnfix init` reads it with `gh` and prints the parameter; `npx dawnfix doctor` warns when
+the repository uses it. A subject customized with `include_claim_keys` cannot be matched by this
+template: write that trust condition by hand.
 
 ## Bitbucket Pipelines
 
@@ -84,11 +128,15 @@ python infra/aws/verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-read-
    writes and secret reads (`logs:DeleteLogGroup`, `logs:PutLogEvents`,
    `cloudwatch:PutMetricAlarm`, a sample of `iam:*`, `s3:PutObject`, `s3:GetObject`,
    `ec2:TerminateInstances`, `secretsmanager:GetSecretValue`, ...) must be denied, against
-   `*` and against each `--log-group`; the five operations dawnfix-core calls must be allowed.
+   `*` and against each `--log-group`, and so must the Logs Insights reads whose results escape
+   the log group scope (`logs:StartQuery`, `StopQuery`, `GetQueryResults`, `DescribeQueries`,
+   `DescribeQueryDefinitions`, `GetLogRecord`); the five operations dawnfix-core calls must be allowed.
 2. Policy scan: every `Allow` in the role's inline and attached policies must stay inside
-   `logs:Describe*/Get*/List*/FilterLogEvents/StartQuery/StopQuery`, `cloudwatch:Describe*/Get*/List*`,
-   `elasticloadbalancing:Describe*`. The simulator compares resources literally, so a grant of
-   `s3:PutObject` on one bucket is invisible against `*`; the scan catches it. `NotAction` is refused.
+   `logs:Describe*/Get*/List*/FilterLogEvents`, `cloudwatch:Describe*/Get*/List*`,
+   `elasticloadbalancing:Describe*`, and no pattern may cover one of those Logs Insights reads
+   (so `logs:Describe*`, `logs:Get*` and `logs:*` are refused). The simulator compares resources
+   literally, so a grant of `s3:PutObject` on one bucket is invisible against `*`; the scan
+   catches it. `NotAction` is refused.
 3. Trust: a GitHub OIDC statement must pin `aud` and a `sub` naming one repository.
 
 Exit 0 = accepted, 1 = refused (the report says why), 2 = bad ARN or AWS error. The caller

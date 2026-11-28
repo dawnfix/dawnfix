@@ -120,3 +120,15 @@ def test_write_calls_are_refused(session):
     stubs["logs"].add_response("delete_log_group", {}, {"logGroupName": "g"})
     with pytest.raises(ReadOnlyViolation):
         clients["logs"].delete_log_group(logGroupName="g")
+
+
+def test_alarm_prefix_narrows_the_call_and_the_result(session):
+    """In an account shared by environments, alarm_prefix keeps the other environments' alarms out."""
+    clients, stubs = stubbed(session, "cloudwatch")
+    stubs["cloudwatch"].add_response(
+        "describe_alarms",
+        {"MetricAlarms": [{"AlarmName": "qc-api-5xx", "StateUpdatedTimestamp": NOW},
+                          {"AlarmName": "prod-api-5xx", "StateUpdatedTimestamp": NOW}]},
+        {"StateValue": "ALARM", "AlarmTypes": ["MetricAlarm", "CompositeAlarm"], "AlarmNamePrefix": "qc-"})
+    evs = src(clients, alarms=True, alarm_prefix="qc-").events(WINDOW)
+    assert [e.alarm for e in evs] == ["qc-api-5xx"]

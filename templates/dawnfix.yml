@@ -18,7 +18,13 @@ sources:
         - my-api-prod
         - { name: my-worker-prod, stream_prefix: worker }
       alarms: true                 # alarms currently in ALARM
-      alb: "app/my-lb/*"           # 5xx on matching load balancers and their target groups
+      alarm_prefix: "my-api-prod-" # only alarms whose name starts with this. Without it, alarms
+                                   # reads EVERY alarm in the account: set it (or alarms: false)
+                                   # when the account also holds other environments. The role's
+                                   # AlarmNamePrefix parameter can enforce the same prefix in IAM.
+      alb: "app/my-lb/*"           # 5xx on matching load balancers and their target groups.
+                                   # DescribeLoadBalancers and GetMetricData cannot be scoped in
+                                   # IAM: the role can list every load balancer in the account.
   # - gcp:
   #     project: my-project-id     # infra/gcp/setup-wif.sh grants roles/logging.viewer here
   #     filter: 'severity>=ERROR'

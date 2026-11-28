@@ -9,7 +9,7 @@
 #   draft-pr  - the fix job: a failing test, the fix and a draft PR. Never merged by Dawnfix.
 #
 # The copy-it-yourself form. The short way is the reusable workflow: `npx dawnfix init` writes
-# a 15-line caller of dawnfix/dawnfix/.github/workflows/dawnfix.yml@v0, which runs exactly
+# a 15-line caller of dawnfix/dawnfix/.github/workflows/dawnfix.yml (pinned to its release), which runs exactly
 # these jobs and steps. Below the marker line this file is kept equal to that workflow.
 #
 # Setup (README.md, or prompts/setup.md for a coding agent): copy this file to
@@ -105,7 +105,7 @@ permissions: {}
 # CORE_REF is the fallback: a tag or commit SHA of github.com/dawnfix/dawnfix. When it is set,
 # dawnfix-core is installed from git at that ref and the instructions are loaded from it.
 env:
-  DAWNFIX_VERSION: "0.5.0"
+  DAWNFIX_VERSION: "0.5.1"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
 
 jobs:

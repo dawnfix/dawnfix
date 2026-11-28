@@ -23,10 +23,13 @@ Claude tokens (on my AI API key), only on runs that find a new error; GitHub Act
 job is about a minute a run, ~720 a month; free on public repos); small CloudWatch API charges
 (GetMetricData $0.01 per 1,000 metrics, for load balancer 5xx).
 
-0. Tools: Node 20+ (for npx) and Python 3.11+. Install the Python CLI from PyPI:
-   python3 -m venv "$HOME/.cache/dawnfix/venv" and "$HOME/.cache/dawnfix/venv/bin/pip" install dawnfix
-   (use "dawnfix[gcp]" if GCP is involved). Call the binary `dawnfix`; `dawnfix --version` is
-   the release, VERSION. Fetch the repo at that release for the infra files:
+0. Tools: Node 20+ (for npx) and Python 3.11+. VERSION is the release the prompt I gave you
+   names (the dawnfix.dev prompt says "for release X.Y.Z"); with none named, it is the latest on
+   PyPI. Install the Python CLI of that release:
+   python3 -m venv "$HOME/.cache/dawnfix/venv" and "$HOME/.cache/dawnfix/venv/bin/pip" install "dawnfix==VERSION"
+   (pip install "dawnfix[gcp]==VERSION" if GCP is involved; without a VERSION, pip install dawnfix
+   and take VERSION from `dawnfix --version`: the last word it prints, which may follow a name such
+   as dawnfix-core). Call the binary `dawnfix`. Fetch the repo at that release for the infra files:
    git clone --quiet --branch vVERSION https://github.com/dawnfix/dawnfix "$HOME/.cache/dawnfix-src"
    (or fetch and check out vVERSION if it exists). Call it SRC. (Fallback without PyPI: pip
    install "dawnfix @ git+https://github.com/dawnfix/dawnfix@vVERSION"; any git ref used this way, or as the workflow's core-ref, must be v0.2.0 or later: older
@@ -37,10 +40,20 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    .dawnfix.yml exists, offer to edit it instead of overwriting. Ask me to confirm the test command.
 2. Ask: AWS, GCP or both. Region per AWS source, project id for GCP.
 3. AWS: read SRC/infra/aws/README.md and the Parameters of SRC/infra/aws/dawnfix-read-role.yaml.
+   Ask whether the AWS account also holds other environments (production next to QC, say). If
+   it does, tell me plainly what IAM cannot narrow: alarms without a prefix (every alarm in the
+   account) and the load balancer and metric reads behind alb (account-wide). Then scope what
+   can be scoped: LogGroupPrefix to my log groups' prefix, alarms to a name prefix
+   (AlarmNamePrefix on the role, --alarm-prefix for init) or no alarms at all.
    Check for an existing GitHub OIDC provider (aws iam list-open-id-connect-providers) and set
-   CreateOIDCProvider / ExistingOIDCProviderArn as the README says. After I name the AWS profile:
+   CreateOIDCProvider / ExistingOIDCProviderArn as the README says. Check the repo's OIDC
+   subject: gh api repos/<repo>/actions/oidc/customization/sub. "use_immutable_subject": true
+   means tokens say repo:OWNER@ID/REPO@ID:...; pass its sub_claim_prefix as SubjectPrefix, or
+   the role can never be assumed (init prints it when gh can read it). Custom
+   include_claim_keys: stop and tell me the template's trust cannot match. After I name the AWS profile:
    aws cloudformation deploy --stack-name dawnfix-read --template-file SRC/infra/aws/dawnfix-read-role.yaml
-     --capabilities CAPABILITY_NAMED_IAM --region <region> --parameter-overrides GitHubOrg=.. GitHubRepo=.. Branch=.. ...
+     --capabilities CAPABILITY_NAMED_IAM --region <region> --parameter-overrides GitHubOrg=.. GitHubRepo=.. Branch=..
+     LogGroupPrefix=.. [AlarmNamePrefix=..] [SubjectPrefix=..] ...
    Read the RoleArn output (aws cloudformation describe-stacks ... --query "Stacks[0].Outputs").
    Verify (needs iam:SimulatePrincipalPolicy on my profile; the venv's python has boto3):
    "$HOME/.cache/dawnfix/venv/bin/python" SRC/infra/aws/verify_readonly.py <RoleArn> --log-group <group> --region <region>
@@ -53,20 +66,27 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    and keep the DAWNFIX_GCP_WIF_PROVIDER value it prints. Ask for the log filter (default severity>=ERROR).
 5. Write the two files with `npx dawnfix init`, passing what we settled as flags, first with
    --dry-run so I see both files in full: --cloud aws|gcp, --aws-region, --log-group (repeat),
-   --alarms, --aws-role-arn <RoleArn> or --gcp-project/--gcp-wif-provider, --autonomy diagnose,
-   --test-command "<the confirmed command>", --install-command "<npm ci, pip install -e ., ...>".
+   --alarms with --alarm-prefix <prefix> (or --no-alarms), --alb <glob>, --aws-role-arn <RoleArn>
+   (init then writes it as role: in .dawnfix.yml and as aws-role-arn in the workflow, so no
+   variable is needed) or --gcp-project/--gcp-wif-provider, --subject-prefix <prefix> if gh could
+   not read it, --autonomy diagnose, --fix-prs-per-day 3, --phi-mode if logs can hold health or
+   other sensitive personal data, --test-command "<the confirmed command>",
+   --install-command "<npm ci, pip install -e ., ...>".
    autonomy: diagnose to start (issues only); plan = an issue with the planned fix; draft-pr =
    failing test + fix as a draft PR, never merged. test.command: plain words only (no quotes,
    ; && | or $); leave it out if there are no tests (then issues only). On my yes, run it again
    with --yes instead of --dry-run. Then edit .dawnfix.yml if needed (SRC/templates/dawnfix.yml
-   lists every key: alb, rules, limits): limits.fix_prs_per_day 3; ask if logs can hold health
-   or other sensitive personal data: if yes, phi_mode: true, and tell me I need my own BAA with
-   the model provider. Run `dawnfix validate --config .dawnfix.yml` until it passes.
+   lists every key: rules and the other limits). With phi_mode: true, tell me I need my own BAA
+   with the model provider. Run `dawnfix validate --config .dawnfix.yml` until it passes.
 6. The workflow init wrote is about 15 lines: it calls
-   dawnfix/dawnfix/.github/workflows/dawnfix.yml@v0 (the jobs, their per-job permissions and
-   the agent's instructions all come from that release). Keep `permissions` as written: the
-   caller's are a ceiling and each job asks for less. Its cron must equal .dawnfix.yml's
-   `schedule`. Pin @vVERSION or a commit SHA instead of @v0 if I want it frozen. (If I would
+   dawnfix/dawnfix/.github/workflows/dawnfix.yml at release vVERSION, as that tag's commit SHA
+   with a "# vVERSION" comment (or the tag when init could not read the SHA); the jobs, their
+   per-job permissions and the agent's instructions all come from that release. It passes the
+   source region as aws-region. Keep `permissions` as written, all four even with diagnose:
+   the caller's are a ceiling, each job asks for less, and GitHub checks every job against
+   them before the run starts, the jobs autonomy skips included. Its cron must equal
+   .dawnfix.yml's `schedule`. @v0 (init --ref v0) follows every 0.x release, a moving tag on a
+   workflow that gets id-token and my AI key: only if I ask for it. (If I would
    rather keep the whole workflow in my repo: copy SRC/templates/github/workflows/dawnfix.yml
    instead; it reads repository variables, listed in its header, instead of inputs.)
 7. Variables: only those the workflow reads (grep -oE '\$\{\{ *(vars|secrets)\.[A-Za-z0-9_]+'
@@ -84,7 +104,9 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
 8. Propose CODEOWNERS lines for /.github/ and /.dawnfix.yml. Show branch protection
    (gh api repos/<repo>/branches/<branch>/protection; 404 = none) and advise required review and
    code owner review. Do not change protection yourself.
-9. Dry run with my own credentials (AWS_PROFILE, or gcloud auth application-default login):
+9. Dry run locally with my own credentials (AWS_PROFILE, or gcloud auth application-default
+   login). The read-only role trusts only GitHub Actions, so it cannot be assumed from here; this
+   run reads with whatever my profile may read:
    dawnfix tick --config .dawnfix.yml --state "$(mktemp -d)/state.json" --baseline --dry-run
    Show stdout verbatim as JSON: it is the only thing that would ever be sent, and only with an
    Enterprise key. Point out it holds enums, counts, fingerprints and route templates only. Show the
@@ -94,5 +116,7 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    and secret names (never values) and the dry-run JSON. Next steps for me: merge, then
    gh workflow run dawnfix.yml -f baseline=true so existing errors are recorded and only new ones
    are reported. Then `npx dawnfix doctor` (config, pinned workflow, secret and variable names,
-   Free or Enterprise). After a week on diagnose, suggest draft-pr through another PR.
+   Free or Enterprise). Before the baseline, gh workflow run dawnfix.yml -f dry_run=true runs the
+   same dry run in CI with the real read-only role: that is the check that the role's trust and
+   scope work. After a week on diagnose, suggest draft-pr through another PR.
 ````

@@ -18,7 +18,9 @@ read-only cloud role (AWS CloudFormation or GCP Workload Identity Federation) an
 `gh secret set DAWNFIX_AI_API_KEY` (your AI API key, Claude today).
 
 The workflow it writes calls the reusable workflow
-`dawnfix/dawnfix/.github/workflows/dawnfix.yml@v0`. The Python tools (`dawnfix`, `logbill`,
+`dawnfix/dawnfix/.github/workflows/dawnfix.yml` at this release: the tag's commit SHA with a
+`# vX.Y.Z` comment, or the tag when `git ls-remote` cannot reach GitHub (`--ref v0` opts in to
+the moving major tag). The Python tools (`dawnfix`, `logbill`,
 `parity`, `sweeper`, `leastpriv`, `receipt`, `fleet`) are the PyPI package `dawnfix` of the
 same version.
 

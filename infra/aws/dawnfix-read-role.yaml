@@ -8,11 +8,11 @@ Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: { default: "GitHub repository allowed to assume the role" }
-        Parameters: [GitHubOrg, GitHubRepo, Branch, Environment]
+        Parameters: [GitHubOrg, GitHubRepo, Branch, Environment, SubjectPrefix]
       - Label: { default: "GitHub OIDC provider (one per AWS account)" }
         Parameters: [CreateOIDCProvider, ExistingOIDCProviderArn]
       - Label: { default: "Scope" }
-        Parameters: [RoleName, LogGroupPrefix]
+        Parameters: [RoleName, LogGroupPrefix, AlarmNamePrefix]
     ParameterLabels:
       CreateOIDCProvider: { default: "Create the GitHub OIDC provider?" }
       ExistingOIDCProviderArn: { default: "Existing provider ARN (when not creating)" }
@@ -39,6 +39,17 @@ Parameters:
       repo:ORG/REPO:environment:NAME instead of the branch form, and the read job must
       declare `environment: NAME`.
     AllowedPattern: "^[A-Za-z0-9_. -]{0,255}$"
+  SubjectPrefix:
+    Type: String
+    Default: ""
+    Description: >-
+      Only when the repository uses GitHub's immutable OIDC subject (gh api
+      repos/ORG/REPO/actions/oidc/customization/sub shows "use_immutable_subject": true): its
+      sub_claim_prefix, repo:ORG@ORG_ID/REPO@REPO_ID. The trust is then that prefix followed by
+      :ref:refs/heads/BRANCH (or :environment:NAME). Empty: repo:ORG/REPO, the default subject.
+      npx dawnfix init prints the value.
+    AllowedPattern: "^(repo:[A-Za-z0-9][A-Za-z0-9-]{0,38}@[0-9]{1,20}/[A-Za-z0-9_.-]{1,100}@[0-9]{1,20})?$"
+    ConstraintDescription: "empty, or repo:ORG@ORG_ID/REPO@REPO_ID (the sub_claim_prefix GitHub reports)"
   CreateOIDCProvider:
     Type: String
     Default: "true"
@@ -63,6 +74,14 @@ Parameters:
       "/aws/lambda/api-*"). The default "*" allows every log group in the account.
     AllowedPattern: "^[A-Za-z0-9_./#-]*\\*$"
     ConstraintDescription: must be a log group name prefix ending in *
+  AlarmNamePrefix:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional. Scopes cloudwatch:DescribeAlarms to alarms whose name starts with this (set the
+      same value as alarm_prefix in .dawnfix.yml). Empty: every alarm in the account. Use it
+      when the account also holds other environments.
+    AllowedPattern: "^[A-Za-z0-9_./#:+=@-]{0,200}$"
 
 Rules:
   ExistingProviderGiven:
@@ -74,6 +93,8 @@ Rules:
 Conditions:
   CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
   HasEnvironment: !Not [!Equals [!Ref Environment, ""]]
+  HasSubjectPrefix: !Not [!Equals [!Ref SubjectPrefix, ""]]
+  HasAlarmPrefix: !Not [!Equals [!Ref AlarmNamePrefix, ""]]
 
 Resources:
   GitHubOIDCProvider:
@@ -104,10 +125,15 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                # repo:ORG/REPO, or the immutable form repo:ORG@ID/REPO@ID (SubjectPrefix).
                 token.actions.githubusercontent.com:sub: !If
                   - HasEnvironment
-                  - !Sub "repo:${GitHubOrg}/${GitHubRepo}:environment:${Environment}"
-                  - !Sub "repo:${GitHubOrg}/${GitHubRepo}:ref:refs/heads/${Branch}"
+                  - !Sub
+                    - "${Repo}:environment:${Environment}"
+                    - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
+                  - !Sub
+                    - "${Repo}:ref:refs/heads/${Branch}"
+                    - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
       Policies:
         - PolicyName: dawnfix-read-only
           PolicyDocument:
@@ -117,31 +143,30 @@ Resources:
                 Effect: Allow
                 Action:
                   - logs:FilterLogEvents
-                  - logs:GetLogEvents
-                  - logs:StartQuery
                 # Covers both log-group:NAME and log-group:NAME:log-stream:* forms.
                 Resource: !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:${LogGroupPrefix}"
-              - Sid: DescribeAndQueryResults
-                Effect: Allow
-                Action:
-                  - logs:Describe*
-                  - logs:StopQuery
-                  - logs:GetQueryResults
-                Resource: "*"
-              - Sid: AlarmsAndMetrics
+              # Nothing else of logs: no Logs Insights and no logs:Describe*. GetQueryResults
+              # cannot be scoped to a log group, and with DescribeQueries it reads the results
+              # of every principal's queries in the account, past LogGroupPrefix.
+              - Sid: AlarmsInScope
                 Effect: Allow
                 Action:
                   - cloudwatch:DescribeAlarms
+                Resource: !If
+                  - HasAlarmPrefix
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:*:${AWS::AccountId}:alarm:${AlarmNamePrefix}*"
+                  - "*"
+              # GetMetricData and the ELB Describe calls take no resource scoping: account-wide.
+              - Sid: LoadBalancerMetrics
+                Effect: Allow
+                Action:
                   - cloudwatch:GetMetricData
-                  - cloudwatch:GetMetricStatistics
-                  - cloudwatch:ListMetrics
                 Resource: "*"
               - Sid: LoadBalancerHealth
                 Effect: Allow
                 Action:
                   - elasticloadbalancing:DescribeLoadBalancers
                   - elasticloadbalancing:DescribeTargetGroups
-                  - elasticloadbalancing:DescribeTargetHealth
                 Resource: "*"
       Tags:
         - Key: managed-by

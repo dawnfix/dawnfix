@@ -15,10 +15,12 @@ Run it with the customer's own (admin) credentials, not the role's. Three checks
 
 1. Simulation (iam:SimulatePrincipalPolicy, includes permission boundaries and SCPs):
    every write or secret-reading action in WRITE_ACTIONS must be denied, against "*" and
-   against each given log group; every action in REQUIRED_READ_ACTIONS (what
+   against each given log group, and so must the Logs Insights reads in CROSS_SCOPE_READS
+   (their results are not scoped to a log group); every action in REQUIRED_READ_ACTIONS (what
    dawnfix-core calls) must be allowed.
 2. Policy scan: every Allow statement in the role's inline and attached policies may only
-   grant actions inside READ_ONLY_PATTERNS. The simulator matches resources literally, so a
+   grant actions inside READ_ONLY_PATTERNS, and no pattern that covers CROSS_SCOPE_READS.
+   The simulator matches resources literally, so a
    grant such as s3:PutObject on one bucket would not show up against "*"; this catches it.
 3. Trust policy: if GitHub OIDC is trusted, the statement must pin `aud` and `sub`.
 
@@ -47,19 +49,20 @@ REQUIRED_READ_ACTIONS = (
     "elasticloadbalancing:DescribeLoadBalancers",
     "elasticloadbalancing:DescribeTargetGroups",
 )
-# The rest of what infra/aws/dawnfix-read-role.yaml grants. Reported if denied, not fatal.
-EXPECTED_READ_ACTIONS = (
-    "logs:GetLogEvents",
-    "logs:StartQuery",
-    "logs:StopQuery",
-    "logs:GetQueryResults",
-    "logs:DescribeLogGroups",
-    "cloudwatch:GetMetricStatistics",
-    "cloudwatch:ListMetrics",
-    "elasticloadbalancing:DescribeTargetHealth",
-)
+# The rest of what infra/aws/dawnfix-read-role.yaml grants: nothing since 0.5.1, the template
+# grants exactly REQUIRED_READ_ACTIONS. Reported if denied, not fatal.
+EXPECTED_READ_ACTIONS: tuple[str, ...] = ()
 # Log actions that are scoped to log groups by the template; simulated per log group.
-LOG_GROUP_SCOPED = {"logs:FilterLogEvents", "logs:GetLogEvents", "logs:StartQuery"}
+LOG_GROUP_SCOPED = {"logs:FilterLogEvents"}
+
+# Reads that escape LogGroupPrefix. GetQueryResults takes no resource, so with DescribeQueries
+# (or logs:Describe*) a role can list and read the results of ANY principal's Logs Insights
+# queries in the account; GetLogRecord reads any event from a query's record pointer. Core
+# calls none of them: a role that may is refused (simulation and policy scan both).
+CROSS_SCOPE_READS = (
+    "logs:StartQuery", "logs:StopQuery", "logs:GetQueryResults", "logs:DescribeQueries",
+    "logs:GetLogRecord", "logs:DescribeQueryDefinitions",
+)
 
 # Must be denied. Writes, plus reads of data that has nothing to do with error logs.
 # IAM wildcards cannot be simulated, so "iam:*" is covered by a sample of its dangerous actions.
@@ -82,12 +85,13 @@ WRITE_ACTIONS = (
     "rds:DeleteDBInstance", "dynamodb:DeleteTable", "dynamodb:PutItem",
     "secretsmanager:GetSecretValue", "ssm:GetParameter", "kms:Decrypt",
     "sqs:SendMessage", "sns:Publish",
-)
+) + CROSS_SCOPE_READS
 
-# Allow statements may only use action patterns covered by these (case-insensitive).
+# Allow statements may only use action patterns covered by these (case-insensitive), and none
+# that covers an action in CROSS_SCOPE_READS (so logs:Describe*, logs:Get* and logs:* fail).
 READ_ONLY_PATTERNS = (
     "logs:describe*", "logs:get*", "logs:list*", "logs:filterlogevents",
-    "logs:startquery", "logs:stopquery", "logs:startlivetail", "logs:stoplivetail",
+    "logs:startlivetail", "logs:stoplivetail",
     "cloudwatch:describe*", "cloudwatch:get*", "cloudwatch:list*",
     "elasticloadbalancing:describe*",
 )
@@ -224,6 +228,8 @@ def action_is_read_only(pattern: str, allowed_patterns=READ_ONLY_PATTERNS) -> bo
     p = pattern.lower()
     if allowed_patterns is not READ_ONLY_PATTERNS and any(c in p for c in "*?"):
         # A profile with exact actions only: a wildcard grant is never inside it.
+        return False
+    if any(fnmatch.fnmatchcase(a.lower(), p) for a in CROSS_SCOPE_READS):
         return False
     return any(fnmatch.fnmatchcase(p, allowed) for allowed in allowed_patterns)
 

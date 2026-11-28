@@ -94,6 +94,7 @@
           }
         },
         "alarms": { "type": "boolean" },
+        "alarm_prefix": { "type": "string", "pattern": "^[^\\s*?]{1,255}$", "description": "Only alarms whose name starts with this. Without it, alarms: true reads every alarm in ALARM in the account" },
         "alb": { "type": "string", "pattern": "^app/[A-Za-z0-9_-]+/[A-Za-z0-9_*-]+$" }
       },
       "anyOf": [

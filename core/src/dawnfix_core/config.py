@@ -13,6 +13,8 @@ ISSUE_TRACKERS = ("github", "host", "linear", "jira", "none")
 # github and host both mean the repo host's own issues (GitHub, GitLab); host is the neutral name.
 HOST_ISSUES = ("github", "host")
 ROLE_ARN = re.compile(r"^arn:aws[a-z-]*:iam::\d{1,12}:role/[\w+=,.@/-]+$")
+# DescribeAlarms' AlarmNamePrefix; the role's optional AlarmNamePrefix scope takes the same value.
+ALARM_PREFIX = re.compile(r"^[^\s*?]{1,255}$")
 REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d$")
 GCP_PROJECT = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -51,6 +53,8 @@ class AwsSourceConfig:
     role: str | None = None
     log_groups: list[LogGroup] = field(default_factory=list)
     alarms: bool = False
+    # Only alarms whose name starts with this; None reads every alarm in the account.
+    alarm_prefix: str | None = None
     alb: str | None = None
 
     @property
@@ -122,7 +126,7 @@ def _bool(v, where):
 
 
 def _aws(d, where) -> AwsSourceConfig:
-    _keys(d, where, {"role", "region", "log_groups", "alarms", "alb"}, {"region"})
+    _keys(d, where, {"role", "region", "log_groups", "alarms", "alarm_prefix", "alb"}, {"region"})
     groups = []
     raw_groups = d.get("log_groups") or []
     if not isinstance(raw_groups, list):
@@ -139,6 +143,9 @@ def _aws(d, where) -> AwsSourceConfig:
         role=_str(d["role"], where + ".role", ROLE_ARN, " (arn:aws:iam::<account>:role/<name>)") if d.get("role") else None,
         log_groups=groups,
         alarms=_bool(d.get("alarms", False), where + ".alarms"),
+        alarm_prefix=_str(d["alarm_prefix"], where + ".alarm_prefix", ALARM_PREFIX,
+                          " (an alarm name prefix: no * or spaces, at most 255 characters)")
+        if d.get("alarm_prefix") is not None else None,
         alb=_str(d["alb"], where + ".alb", re.compile(r"^app/[\w-]+/[\w*-]+$"), " (app/<name>/<id> or app/<name>/*)") if d.get("alb") else None,
     )
     if not (src.log_groups or src.alarms or src.alb):

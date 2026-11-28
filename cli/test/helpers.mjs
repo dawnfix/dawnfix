@@ -21,7 +21,7 @@ export function repo(files = {}, slug = 'octo/shop-api') {
 }
 
 /** A directory with a fake `gh` that answers secret/variable lists from env and logs argv. */
-export function fakeGh({ secrets = [], vars = [], fail = false } = {}) {
+export function fakeGh({ secrets = [], vars = [], fail = false, oidcSub = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dawnfix-gh-'));
   const gh = join(dir, 'gh');
   writeFileSync(gh, `#!/bin/sh
@@ -30,14 +30,37 @@ ${fail ? 'echo "gh: not logged in" >&2; exit 4' : ''}
 case "$1" in
   secret) echo '${JSON.stringify(secrets.map((name) => ({ name })))}' ;;
   variable) echo '${JSON.stringify(vars.map((name) => ({ name })))}' ;;
+  api) case "$2" in
+    */actions/oidc/customization/sub) ${oidcSub ? `echo '${JSON.stringify(oidcSub)}'` : 'echo "HTTP 404" >&2; exit 1'} ;;
+    *) echo "HTTP 404" >&2; exit 1 ;;
+  esac ;;
 esac
 `);
   chmodSync(gh, 0o755);
   return dir;
 }
 
-export function run(args, { cwd, path, input } = {}) {
+/** A fake `git` that answers ls-remote of the dawnfix/dawnfix tag with `sha` and runs the real git otherwise. */
+export function fakeGitLsRemote(sha, tag) {
+  const dir = mkdtempSync(join(tmpdir(), 'dawnfix-git-'));
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(dir, 'git'), `#!/bin/sh
+if [ "$1" = ls-remote ]; then
+  echo "$*" >> "${dir}/git.log"
+  printf '%s\\trefs/tags/${tag}\\n' "${sha}"
+  exit 0
+fi
+exec "${real}" "$@"
+`);
+  chmodSync(join(dir, 'git'), 0o755);
+  return dir;
+}
+
+/** Runs the bundle. Offline by default: no git ls-remote of the release tag, no gh api lookups. */
+export function run(args, { cwd, path, input, online = false } = {}) {
   const env = { ...process.env, NO_COLOR: '1' };
+  if (online) delete env.DAWNFIX_OFFLINE;
+  else env.DAWNFIX_OFFLINE = '1';
   delete env.BITBUCKET_TOKEN; // doctor would call the real API with it
   delete env.BITBUCKET_EMAIL;
   if (path) env.PATH = `${path}:${process.env.PATH}`;

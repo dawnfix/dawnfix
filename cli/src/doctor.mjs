@@ -11,6 +11,7 @@ import CONFIG_SCHEMA from '../../core/schema/config.schema.json';
 import { pushRestrictionVerdict } from './bitbucket-check.mjs';
 import { hasDawnfix as bbHasDawnfix, SECRETS as BITBUCKET_SECRETS, versionOf as bbVersionOf } from './bitbucket.mjs';
 import { hasDawnfix, INTEGRITY, SECRETS as GITLAB_SECRETS } from './gitlab.mjs';
+import { oidcSubject } from './github.mjs';
 import { detectRepo } from './repo.mjs';
 import { validate } from './schema.mjs';
 import { VERSION } from './version.mjs';
@@ -20,7 +21,7 @@ export const DOCTOR_HELP = `Usage: dawnfix doctor [--dir DIR] [--no-gh]
 Checks the Dawnfix setup of the repo you are in:
   - .dawnfix.yml is valid (core's schema)
   - .github/workflows/ calls dawnfix/dawnfix/.github/workflows/dawnfix.yml at a pinned
-    release (a tag such as v0 or v${VERSION}, or a commit SHA), or holds the copy-it-yourself
+    release (v${VERSION} or its commit SHA; v0 is a moving tag and is warned about), or holds the copy-it-yourself
     template, with the permissions its jobs need and the cron of .dawnfix.yml;
     on GitLab, .gitlab-ci.yml includes the Dawnfix template (pinned, with integrity);
     on Bitbucket, bitbucket-pipelines.yml has the Dawnfix custom pipeline
@@ -133,6 +134,11 @@ export async function doctor(argv, io) {
       } else {
         const kinds = (config.sources || []).map((s) => Object.keys(s)[0]).join(', ');
         ok(`.dawnfix.yml is valid (${kinds}; autonomy ${config.autonomy || 'diagnose'})`);
+        for (const src of config.sources || []) {
+          if (src.aws?.alarms && !src.aws.alarm_prefix) {
+            warn(`.dawnfix.yml: alarms: true without alarm_prefix reads every alarm in ALARM in the AWS account (${src.aws.region}); in an account shared with other environments set alarm_prefix`);
+          }
+        }
       }
     } catch (e) {
       bad(`.dawnfix.yml is not valid YAML: ${e.message.split('\n')[0]}`);
@@ -214,9 +220,10 @@ export async function doctor(argv, io) {
     const text = readFileSync(join(repo.root, wf.file), 'utf8');
     if (wf.kind === 'caller') {
       const kind = pinned(wf.ref);
-      if (!wf.ref) bad(`${wf.file} calls dawnfix.yml without a ref: add @v0 (or a release tag or commit SHA)`);
-      else if (!kind) bad(`${wf.file} calls dawnfix.yml@${wf.ref}: not pinned to a release. Use @v0, @v${VERSION} or a commit SHA`);
-      else ok(`${wf.file} calls dawnfix/dawnfix@${wf.ref} (${kind === 'sha' ? 'a commit SHA' : kind === 'release' ? 'an exact release' : 'the major release tag; pin v' + VERSION + ' or a SHA to freeze it'})`);
+      if (!wf.ref) bad(`${wf.file} calls dawnfix.yml without a ref: add @v${VERSION} (or its commit SHA)`);
+      else if (!kind) bad(`${wf.file} calls dawnfix.yml@${wf.ref}: not pinned to a release. Use @v${VERSION} or its commit SHA`);
+      else if (kind === 'major') warn(`${wf.file} calls dawnfix/dawnfix@${wf.ref}: a moving tag, so every new release reaches a workflow that gets id-token and your AI key. Pin @v${VERSION} or its commit SHA (npx dawnfix init --dry-run prints it)`);
+      else ok(`${wf.file} calls dawnfix/dawnfix@${wf.ref} (${kind === 'sha' ? 'a commit SHA' : 'an exact release'})`);
       const perms = wf.jobDoc.permissions ?? wf.doc.permissions ?? {};
       const missing = Object.entries(NEEDED_PERMISSIONS).filter(([k, val]) => perms[k] !== val).map(([k, val]) => `${k}: ${val}`);
       if (perms === 'write-all' || missing.length === 0) ok('permissions cover every job (each job narrows them)');
@@ -247,6 +254,16 @@ export async function doctor(argv, io) {
     }
     const sources = (config?.sources || []).map((s) => Object.keys(s)[0]);
     if (sources.includes('aws') && !/aws-role-arn|DAWNFIX_AWS_ROLE_ARN/.test(text)) bad('an AWS source but no aws-role-arn in the workflow');
+    if (sources.includes('aws') && !v['no-gh'] && repo.slug) {
+      // The role's trust must match the sub GitHub puts in this repo's tokens.
+      const s = oidcSubject(repo.slug, { cwd: repo.root, env: io.env });
+      if (s.kind === 'immutable') {
+        warn(`${repo.slug} uses GitHub's immutable OIDC subject: the role's trust must be deployed with SubjectPrefix=${s.prefix} `
+          + '(infra/aws/dawnfix-read-role.yaml 0.5.1 or later), or AWS refuses AssumeRoleWithWebIdentity');
+      } else if (s.kind === 'custom') {
+        bad(`${repo.slug} customizes its OIDC subject (claims ${s.keys.join(', ')}): the role template's trust cannot match it; write the sub condition by hand`);
+      }
+    }
     if (sources.includes('gcp') && !/gcp-wif-provider|DAWNFIX_GCP_WIF_PROVIDER/.test(text)) bad('a GCP source but no gcp-wif-provider in the workflow');
   }
 

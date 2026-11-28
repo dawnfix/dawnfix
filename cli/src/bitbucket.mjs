@@ -2,6 +2,7 @@
 // at build time as its exact bytes; Bitbucket has no remote include), and the next steps (cloud
 // trust, Pipelines, deployment environments, secured deployment variables, the schedule).
 import TEMPLATE_BYTES from '../../templates/bitbucket/bitbucket-pipelines.yml';
+import { scopeOverrides } from './scope.mjs';
 import { RAW, REPO_URL, TAG } from './version.mjs';
 
 export const TEMPLATE_PATH = 'templates/bitbucket/bitbucket-pipelines.yml';
@@ -50,7 +51,7 @@ export function bitbucketNextSteps(a, repo, { wroteCi }) {
       '   aws cloudformation deploy --template-file dawnfix-read-role-bitbucket.yaml \\',
       `     --stack-name dawnfix-read-${bb.slug} --capabilities CAPABILITY_NAMED_IAM \\`,
       `     --parameter-overrides Workspace=${bb.workspace} WorkspaceUuid=<workspace UUID, no braces> \\`,
-      `       RepositoryUuid='{<repository UUID>}' CreateOIDCProvider=true RoleName=dawnfix-read-${bb.slug} LogGroupPrefix='*'`,
+      `       RepositoryUuid='{<repository UUID>}' CreateOIDCProvider=true RoleName=dawnfix-read-${bb.slug} ${scopeOverrides(a)}`,
       '   (The account has this workspace\'s OIDC provider already? CreateOIDCProvider=false and',
       `   ExistingOIDCProviderArn=<its ARN>: ${REPO_URL}/blob/${TAG}/infra/aws/README.md)`,
       `   Repository variables (Repository settings > Pipelines > Repository variables; not secured, not secrets):`,
