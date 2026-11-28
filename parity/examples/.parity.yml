@@ -29,6 +29,9 @@ environments:
       # - regex: {pattern: "-v[0-9]+$", to: ""}
       #   kinds: [lambda]
     markers: []                          # extra substrings that mean "this is dev", e.g. ["-dev-"]
+    # skip: [lambda, ecs]                # never read these here: for a role deployed with
+    #                                    # IncludeLambdaEnv=false / IncludeEcsEnv=false (their
+    #                                    # AWS answers carry plain env values the role could read)
 
   prod:
     region: eu-central-1

@@ -8,11 +8,25 @@
         "ssm:DescribeParameters",
         "secretsmanager:ListSecrets",
         "secretsmanager:DescribeSecret",
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ParityEcs",
+      "Effect": "Allow",
+      "Action": [
         "ecs:ListServices",
         "ecs:DescribeServices",
-        "ecs:DescribeTaskDefinition",
-        "lambda:ListFunctions",
-        "sts:GetCallerIdentity"
+        "ecs:DescribeTaskDefinition"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ParityLambda",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:ListFunctions"
       ],
       "Resource": "*"
     },

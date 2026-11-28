@@ -24,40 +24,7 @@ PROVIDER = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercont
 IMMUTABLE = "repo:example-org@1234567/example-app@987654321"
 
 
-def resolve(node, params, conditions):
-    """Just enough of CloudFormation to render a trust: Ref, Fn::If, Fn::Sub, Fn::Equals, Fn::Not."""
-    if isinstance(node, list):
-        return [resolve(x, params, conditions) for x in node]
-    if not isinstance(node, dict):
-        return node
-    if set(node) == {"Ref"}:
-        return params.get(node["Ref"], PROVIDER if node["Ref"] == "GitHubOIDCProvider" else None)
-    if set(node) == {"Fn::If"}:
-        cond, yes, no = node["Fn::If"]
-        return resolve(yes if conditions[cond] else no, params, conditions)
-    if set(node) == {"Fn::Equals"}:
-        a, b = resolve(node["Fn::Equals"], params, conditions)
-        return a == b
-    if set(node) == {"Fn::Not"}:
-        return not resolve(node["Fn::Not"][0], params, conditions)
-    if set(node) == {"Fn::Sub"}:
-        spec = node["Fn::Sub"]
-        text, local = (spec, {}) if isinstance(spec, str) else (spec[0], resolve(spec[1], params, conditions))
-        return re.sub(r"\$\{([A-Za-z0-9]+)\}", lambda m: str({**params, **local}[m.group(1)]), text)
-    return {k: resolve(v, params, conditions) for k, v in node.items()}
-
-
-def deployed(template, resource, **overrides):
-    """(inline policies, trust) of the role the template deploys with these parameters."""
-    t = cfn_yaml.load(template)
-    params = {k: str(v.get("Default", "")) for k, v in t["Parameters"].items()}
-    params.update(GitHubOrg="example-org", GitHubRepo="example-app", **overrides)
-    conditions = {}
-    for name, expr in t["Conditions"].items():
-        conditions[name] = resolve(expr, params, conditions)
-    props = t["Resources"][resource]["Properties"]
-    inline = {p["PolicyName"]: p["PolicyDocument"] for p in props["Policies"]}
-    return inline, resolve(props["AssumeRolePolicyDocument"], params, conditions)
+resolve, deployed = cfn_yaml.resolve, cfn_yaml.deployed
 
 
 def granted(inline):

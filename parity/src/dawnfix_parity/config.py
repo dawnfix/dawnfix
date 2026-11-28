@@ -8,6 +8,10 @@ from pathlib import Path
 import yaml
 
 KINDS = ("ssm", "secret", "ecs", "lambda")
+# Sources whose AWS answers carry plain environment values (DescribeTaskDefinition,
+# ListFunctions); `skip:` leaves them out, for a role deployed with IncludeEcsEnv /
+# IncludeLambdaEnv false (parity/iam/parity-role.yaml).
+SKIPPABLE = ("ecs", "lambda")
 
 
 class ConfigError(ValueError):
@@ -59,6 +63,7 @@ class EnvConf:
     rules: list[Rule] = field(default_factory=list)
     strip_matched_prefix: bool = True
     markers: list[str] = field(default_factory=list)   # extra strings that mean "this env"
+    skip: tuple[str, ...] = ()                         # sources not read at all: ecs, lambda
 
     def own_markers(self) -> list[str]:
         """Strings that identify this environment inside a name or ARN."""
@@ -157,6 +162,10 @@ def _env(name: str, raw: dict) -> EnvConf:
         ))
     rules = [_rule(r, f"environments.{name}.normalize[{i}]")
              for i, r in enumerate(_list(raw.get("normalize"), "normalize"))]
+    skip = tuple(dict.fromkeys(str(k) for k in _list(raw.get("skip"), f"environments.{name}.skip")))
+    bad = set(skip) - set(SKIPPABLE)
+    if bad:
+        raise ConfigError(f"environments.{name}.skip: unknown sources {sorted(bad)} (only {', '.join(SKIPPABLE)})")
     acct = aws.get("account_id", raw.get("account_id"))
     if acct is not None and not re.fullmatch(r"\d{12}", str(acct)):
         raise ConfigError(f"environments.{name}.account_id must be 12 digits")
@@ -173,6 +182,7 @@ def _env(name: str, raw: dict) -> EnvConf:
         rules=rules,
         strip_matched_prefix=bool(raw.get("strip_matched_prefix", True)),
         markers=[str(m) for m in _list(raw.get("markers"), "markers")],
+        skip=skip,
     )
 
 

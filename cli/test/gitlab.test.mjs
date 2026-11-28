@@ -57,7 +57,7 @@ test('the next steps: cloud trust, glab secret lines (value from stdin), token, 
   assert.equal(r.code, 0, r.err);
   const o = r.out;
   assert.match(o, new RegExp(esc(`curl -fsSLO https://raw.githubusercontent.com/dawnfix/dawnfix/v${VERSION}/infra/aws/dawnfix-read-role-gitlab.yaml`)));
-  assert.match(o, /--parameter-overrides ProjectPath=acme\/platform\/shop-api Branch=main \\\n\s+CreateOIDCProvider=true RoleName=dawnfix-read-shop-api LogGroupPrefix='api-prod\*'\n/);
+  assert.match(o, /--parameter-overrides ProjectPath=acme\/platform\/shop-api Branch=main \\\n\s+CreateOIDCProvider=true RoleName=dawnfix-read-shop-api LogGroupPrefix='api-prod\*' ReadAlarms=false\n/);
   assert.match(o, /glab variable set DAWNFIX_AWS_ROLE_ARN --value "\$\(aws cloudformation describe-stacks --stack-name dawnfix-read-shop-api/);
   assert.match(o, /glab variable set DAWNFIX_AWS_REGION --value us-east-1\n/);
   assert.match(o, /printf %s "\$V" \| glab variable set DAWNFIX_AI_API_KEY --masked --protected --scope dawnfix-agent;/);
@@ -93,7 +93,7 @@ test('GCP and a self-managed GitLab: setup-wif-gitlab.sh with --gitlab-url', () 
   assert.match(r.out, /glab variable set DAWNFIX_GCP_WIF_PROVIDER --value/);
   assert.match(readFileSync(join(dir, '.gitlab-ci.yml'), 'utf8'), /^# Not secret: DAWNFIX_GCP_WIF_PROVIDER$/m);
   const aws = run(['init', '--dry-run', '--log-group', 'a'], { cwd: gitlabRepo({}, 'git@gitlab.corp.example:team/svc.git') });
-  assert.match(aws.out, /LogGroupPrefix='a\*' GitLabUrl=https:\/\/gitlab\.corp\.example\n/);
+  assert.match(aws.out, /LogGroupPrefix='a\*' ReadAlarms=false GitLabUrl=https:\/\/gitlab\.corp\.example\n/);
 });
 
 test('an existing .gitlab-ci.yml is never modified, even with --force; the snippet is printed', () => {

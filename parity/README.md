@@ -20,7 +20,9 @@ itself: SSM Parameter Store, Secrets Manager, ECS task definition env and Lambda
 Names and metadata only. **Values are never stored, printed or sent.** SSM parameter and
 Secrets Manager values are never read (the metadata policy cannot read them); the plain
 environment values of ECS task definitions and Lambda functions are returned by AWS with the
-metadata, and parity drops them in memory after checking for references and literal secrets. With
+metadata, and parity drops them in memory after checking for references and literal secrets
+(the role can still read them: in a shared or production account, see `skip` below and
+[iam/](iam/README.md#shared-or-production-accounts-lambda-and-ecs-env-values)). With
 `--compare-hashes` parity reads values, turns each into a salted SHA-256 (HMAC, fresh
 random salt per run) on arrival, and only ever reports "same" or "differs".
 
@@ -75,6 +77,7 @@ See [`examples/.parity.yml`](examples/.parity.yml) for every field. Per environm
 | `lambda.functions` | function name globs |
 | `normalize` | rules run in order after the matched SSM path / secret prefix is stripped: `env_token: dev` (`api-dev` -> `api-{env}`), `strip_prefix`, `replace: {from, to}`, `regex: {pattern, to}`; each may be limited with `kinds: [ssm, secret, ecs, lambda]` |
 | `markers` | extra substrings that identify this environment, for cross-environment detection |
+| `skip` | `[lambda]`, `[ecs]` or both: never read those sources in this environment (for a role deployed with `IncludeLambdaEnv=false` / `IncludeEcsEnv=false`, because `lambda:ListFunctions` and `ecs:DescribeTaskDefinition` return plain env values the role could read); the other side's functions or services are then not reported missing, and the report says what was not compared |
 
 Top level: `allow` (known differences: `{kind, key glob, reason}`; allowed findings
 are shown but never fail `check`), `hashes.must_match` / `hashes.must_differ` (key globs),

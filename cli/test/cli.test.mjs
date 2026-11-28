@@ -226,6 +226,29 @@ test('init: alb, alarm prefix, phi_mode, fix_prs_per_day and region reach the co
   }
 });
 
+test('init: the role\'s alarm scope and the verify command agree (AlarmNamePrefix, ReadAlarms=false, every alarm)', () => {
+  // A shared account: alarms to a prefix. The verify command checks that scope.
+  let r = run(['init', '--dry-run', '--aws-region', 'eu-west-1', '--log-group', '/ecs/qc/api', '--alarm-prefix', 'qc-'], { cwd: repo() });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /LogGroupPrefix='\/ecs\/qc\/api\*' AlarmNamePrefix='qc-'\n/);
+  assert.match(r.out, /curl -fsSLO https:\/\/raw\.githubusercontent\.com\/dawnfix\/dawnfix\/v[0-9.]+\/infra\/aws\/verify_readonly\.py/);
+  assert.match(r.out, /venv\/bin\/python verify_readonly\.py <RoleArn> --region eu-west-1 --log-group '\/ecs\/qc\/api' --alarm-prefix 'qc-'\n/);
+  // Alarms off: the role gets no DescribeAlarms at all, and the verifier is told so.
+  r = run(['init', '--dry-run', '--log-group', '/ecs/qc/api', '--no-alarms', '--aws-role-arn', 'arn:aws:iam::123456789012:role/qc-reader'], { cwd: repo() });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /LogGroupPrefix='\/ecs\/qc\/api\*' ReadAlarms=false\n/);
+  assert.match(r.out, /and no alarm at all \(ReadAlarms=false\)/);
+  assert.match(r.out, /verify_readonly\.py arn:aws:iam::123456789012:role\/qc-reader --region us-east-1 --log-group '\/ecs\/qc\/api' --no-alarms\n/);
+  // Every alarm: neither flag; the template's defaults.
+  r = run(['init', '--dry-run'], { cwd: repo() });
+  assert.equal(r.code, 0, r.err);
+  assert.doesNotMatch(r.out, /ReadAlarms|AlarmNamePrefix=/);
+  assert.match(r.out, /verify_readonly\.py <RoleArn> --region us-east-1\n/);
+  // GCP: no AWS role to verify.
+  r = run(['init', '--dry-run', '--cloud', 'gcp', '--gcp-project', 'my-proj'], { cwd: repo() });
+  assert.doesNotMatch(r.out, /verify_readonly/);
+});
+
 test('the role\'s log group patterns: one per log group, never widened to "/*" for two families', () => {
   // A QC environment in an account shared with production: ECS and Lambda log groups.
   assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/ecs/qc/worker', '/aws/lambda/qc-billing']),
@@ -244,7 +267,7 @@ test('the role\'s log group patterns: one per log group, never widened to "/*" f
   assert.deepEqual(many.patterns, ['/ecs/qc/a*', '/ecs/qc/b*', '/aws/lambda/qc-*', '/aws/rds/qc/error*']);
   const r = run(['init', '--dry-run', '--log-group', '/ecs/qc/api', '--log-group', '/ecs/qc/worker', '--log-group', '/aws/lambda/qc-billing', '--no-alarms'], { cwd: repo() });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /RoleName=dawnfix-read-shop-api LogGroupPrefix='\/ecs\/qc\/api\*' LogGroupPrefix2='\/ecs\/qc\/worker\*' LogGroupPrefix3='\/aws\/lambda\/qc-billing\*'\n/);
+  assert.match(r.out, /RoleName=dawnfix-read-shop-api LogGroupPrefix='\/ecs\/qc\/api\*' LogGroupPrefix2='\/ecs\/qc\/worker\*' LogGroupPrefix3='\/aws\/lambda\/qc-billing\*' ReadAlarms=false\n/);
   assert.doesNotMatch(r.out, /LogGroupPrefix='\/\*'/);
   const six = run(['init', '--dry-run', '--no-alarms', ...['a1', 'a2', 'b1', 'b2', 'c1', 'd1'].flatMap((g) => ['--log-group', `/x/${g}`])], { cwd: repo() });
   assert.match(six.out, /More than 4 log group families: the closest were merged/);

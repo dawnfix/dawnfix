@@ -92,6 +92,9 @@ def diff(cfg: Config, left: Snapshot, right: Snapshot, resolver: Resolver) -> Di
                 findings.append(Finding("duplicate_key", k, f"{len(its)} names in {env} normalise to {k}", env=env,
                                         details={"names": sorted({i.name for i in its})}))
 
+    # A source skipped on either side (skip: [ecs, lambda]) is not compared: the other side's
+    # functions or services are not "missing", they were never read here.
+    skipped = {k for e in (L, R) if e in cfg.envs for k in cfg.envs[e].skip}
     l_sources = {_source_key(i) for i in left.items} - {None}
     r_sources = {_source_key(i) for i in right.items} - {None}
     reported_sources = set()
@@ -105,6 +108,8 @@ def diff(cfg: Config, left: Snapshot, right: Snapshot, resolver: Resolver) -> Di
                                         severity=sev, details={L: _desc(li[0]), R: _desc(ri[0])}))
             continue
         present, missing_env, kind = (li, R, "missing_in_right") if li else (ri, L, "missing_in_left")
+        if present[0].kind in skipped:
+            continue
         other_sources = r_sources if li else l_sources
         sk = _source_key(present[0])
         if sk is not None and sk not in other_sources:
@@ -163,7 +168,8 @@ def diff(cfg: Config, left: Snapshot, right: Snapshot, resolver: Resolver) -> Di
                 findings.append(Finding(
                     "plaintext_secret", it.ckey,
                     f"{it.name.rsplit('/', 1)[-1]} in {snap.env} holds a literal value and {why}: move it to "
-                    "Secrets Manager or an SSM SecureString and reference it (secrets.valueFrom / ARN)",
+                    "Secrets Manager or an SSM SecureString and reference it (secrets.valueFrom / ARN), or, for "
+                    "an AWS access key, drop it and give the function or task its own IAM role; then rotate it",
                     env=snap.env, details={"name": it.name, "reason": reason}))
 
     for f in findings:
@@ -179,7 +185,11 @@ def diff(cfg: Config, left: Snapshot, right: Snapshot, resolver: Resolver) -> Di
         counts[f.kind] = counts.get(f.kind, 0) + 1
     order = {"high": 0, "medium": 1, "low": 2, "info": 3}
     findings.sort(key=lambda f: (f.allowed, order.get(f.severity, 9), f.kind, f.key))
-    return DiffResult(L, R, findings, counts, hashed, left.warnings + right.warnings)
+    warnings = left.warnings + right.warnings
+    for k in sorted(skipped):
+        warnings.append(f"{k} not compared between {L} and {R}: skip: [{k}] in "
+                        + " and ".join(e for e in (L, R) if e in cfg.envs and k in cfg.envs[e].skip))
+    return DiffResult(L, R, findings, counts, hashed, warnings)
 
 
 def _glob(key: str, patterns: list[str]) -> bool:

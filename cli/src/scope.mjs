@@ -56,12 +56,32 @@ export function logGroupPrefix(logGroups = []) {
   return logGroupPatterns(logGroups).patterns[0];
 }
 
-/** ` LogGroupPrefix='..'[ LogGroupPrefix2='..' ...][ AlarmNamePrefix='..']` for aws cloudformation deploy. */
+/** The role's AlarmNamePrefix when alarms are on and limited by a prefix the template takes, else ''. */
+function alarmNamePrefix(a) {
+  return a.alarms && a.alarmPrefix && ALARM_NAME_PREFIX.test(a.alarmPrefix) ? a.alarmPrefix : '';
+}
+
+/**
+ * ` LogGroupPrefix='..'[ LogGroupPrefix2='..' ...][ AlarmNamePrefix='..' | ReadAlarms=false]` for
+ * aws cloudformation deploy. Alarms off: ReadAlarms=false, so the role cannot list any alarm.
+ */
 export function scopeOverrides(a) {
   const { patterns } = logGroupPatterns(a.logGroups);
   let s = patterns.map((p, i) => `${PREFIX_PARAMS[i]}='${p}'`).join(' ');
-  if (a.alarms && a.alarmPrefix && ALARM_NAME_PREFIX.test(a.alarmPrefix)) s += ` AlarmNamePrefix='${a.alarmPrefix}'`;
+  if (!a.alarms) s += ' ReadAlarms=false';
+  else if (alarmNamePrefix(a)) s += ` AlarmNamePrefix='${alarmNamePrefix(a)}'`;
   return s;
+}
+
+/**
+ * verify_readonly.py's arguments for this role: the log groups it must read, and the alarm
+ * scope it was deployed with (--alarm-prefix for AlarmNamePrefix, --no-alarms for ReadAlarms=false).
+ */
+export function verifyArgs(a) {
+  const args = [`--region ${a.awsRegion}`, ...(a.logGroups || []).map((g) => `--log-group '${g}'`)];
+  if (!a.alarms) args.push('--no-alarms');
+  else if (alarmNamePrefix(a)) args.push(`--alarm-prefix '${alarmNamePrefix(a)}'`);
+  return args.join(' ');
 }
 
 /** What the role can read: its log group patterns, and what stays account-wide (shared accounts). */
@@ -73,7 +93,7 @@ export function sharedAccountNote(a) {
       '   pattern above reaches another environment\'s log groups (verify_readonly.py --outside-log-group).');
   }
   out.push('   Shared account (other environments, e.g. production, in the same AWS account)? The role reads');
-  out.push(`   log groups matching those patterns only${a.alarms ? (a.alarmPrefix ? ', alarms named ' + a.alarmPrefix + '* only' : ', but EVERY alarm in the account (--alarm-prefix or --no-alarms)') : ''}.`);
+  out.push(`   log groups matching those patterns only${a.alarms ? (a.alarmPrefix ? ', alarms named ' + a.alarmPrefix + '* only' : ', but EVERY alarm in the account (--alarm-prefix or --no-alarms)') : ', and no alarm at all (ReadAlarms=false)'}.`);
   out.push('   Load balancer and metric reads (alb) cannot be scoped in IAM: they are account-wide.');
   return out;
 }

@@ -27,10 +27,9 @@ GOOD_TRUST = {
 }
 
 
-def template_policy():
-    t = cfn_yaml.load(TEMPLATE)
-    (pol,) = t["Resources"]["ReadRole"]["Properties"]["Policies"]
-    return {"Version": "2012-10-17", "Statement": pol["PolicyDocument"]["Statement"]}
+def template_policy(**params):
+    (doc,) = cfn_yaml.deployed(TEMPLATE, "ReadRole", **params)[0].values()
+    return doc
 
 
 def iam_client():
