@@ -1,2 +1,2 @@
 """Dawnfix Parity: read-only config parity and secret inventory for AWS."""
-__version__ = "0.5.1"
+__version__ = "0.5.2"

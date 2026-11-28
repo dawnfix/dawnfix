@@ -1,0 +1,145 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Dawnfix Parity metadata role. Lets one GitHub repository's parity workflow (one branch, or
+  one GitHub environment) list parameter, secret, ECS and Lambda metadata through GitHub OIDC.
+  The same permissions as parity-read-only-policy.json and the same trust as
+  github-oidc-trust-policy.json, with SubjectPrefix for GitHub's immutable OIDC subject. No
+  value-reading action, no writes, no long-lived keys.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: "GitHub repository allowed to assume the role" }
+        Parameters: [GitHubOrg, GitHubRepo, Branch, Environment, SubjectPrefix]
+      - Label: { default: "GitHub OIDC provider (one per AWS account)" }
+        Parameters: [CreateOIDCProvider, ExistingOIDCProviderArn]
+      - Label: { default: "Role" }
+        Parameters: [RoleName]
+
+Parameters:
+  GitHubOrg:
+    Type: String
+    Description: GitHub organization or user that owns the repository (case as on GitHub).
+    AllowedPattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"
+  GitHubRepo:
+    Type: String
+    Description: Repository name, without the org.
+    AllowedPattern: "^[A-Za-z0-9_.-]{1,100}$"
+  Branch:
+    Type: String
+    Default: main
+    Description: The branch whose workflow runs may assume the role (the default branch). Ignored when Environment is set.
+    AllowedPattern: "^[A-Za-z0-9_./-]{1,255}$"
+  Environment:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional GitHub environment name. When set, the trust is ...:environment:NAME instead of
+      the branch form, and the parity job must declare `environment: NAME`.
+    AllowedPattern: "^[A-Za-z0-9_. -]{0,255}$"
+  SubjectPrefix:
+    Type: String
+    Default: ""
+    Description: >-
+      Only when the repository uses GitHub's immutable OIDC subject (gh api
+      repos/ORG/REPO/actions/oidc/customization/sub shows "use_immutable_subject": true): its
+      sub_claim_prefix, repo:ORG@ORG_ID/REPO@REPO_ID, which replaces repo:ORG/REPO in the trust.
+    AllowedPattern: "^(repo:[A-Za-z0-9][A-Za-z0-9-]{0,38}@[0-9]{1,20}/[A-Za-z0-9_.-]{1,100}@[0-9]{1,20})?$"
+    ConstraintDescription: "empty, or repo:ORG@ORG_ID/REPO@REPO_ID (the sub_claim_prefix GitHub reports)"
+  CreateOIDCProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      An account can hold only one provider for token.actions.githubusercontent.com. Choose
+      false if it already exists (aws iam list-open-id-connect-providers) and give its ARN below.
+  ExistingOIDCProviderArn:
+    Type: String
+    Default: ""
+    Description: "arn:aws:iam::<account>:oidc-provider/token.actions.githubusercontent.com (only when CreateOIDCProvider is false)."
+  RoleName:
+    Type: String
+    Default: dawnfix-parity
+    Description: Name of the role.
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+
+Rules:
+  ExistingProviderGiven:
+    RuleCondition: !Equals [!Ref CreateOIDCProvider, "false"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ExistingOIDCProviderArn, ""]]
+        AssertDescription: ExistingOIDCProviderArn is required when CreateOIDCProvider is false.
+
+Conditions:
+  CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
+  HasEnvironment: !Not [!Equals [!Ref Environment, ""]]
+  HasSubjectPrefix: !Not [!Equals [!Ref SubjectPrefix, ""]]
+
+Resources:
+  GitHubOIDCProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      ThumbprintList:
+        - 6938fd4d98bab03faadb97b34396831e3780aea1
+        - 1c58a3a8518e8759bf075b76b750d4f2df264fcd
+
+  ParityRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Dawnfix Parity metadata reads (GitHub OIDC).
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: GitHubOidcDefaultBranchOnly
+            Effect: Allow
+            Principal:
+              Federated: !If [CreateProvider, !Ref GitHubOIDCProvider, !Ref ExistingOIDCProviderArn]
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                # repo:ORG/REPO, or the immutable form repo:ORG@ID/REPO@ID (SubjectPrefix).
+                token.actions.githubusercontent.com:sub: !If
+                  - HasEnvironment
+                  - !Sub
+                    - "${Repo}:environment:${Environment}"
+                    - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
+                  - !Sub
+                    - "${Repo}:ref:refs/heads/${Branch}"
+                    - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
+      Policies:
+        # parity-read-only-policy.json, word for word (a test holds them equal).
+        - PolicyName: dawnfix-parity-read-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ParityMetadata
+                Effect: Allow
+                Action:
+                  - ssm:DescribeParameters
+                  - secretsmanager:ListSecrets
+                  - secretsmanager:DescribeSecret
+                  - ecs:ListServices
+                  - ecs:DescribeServices
+                  - ecs:DescribeTaskDefinition
+                  - lambda:ListFunctions
+                  - sts:GetCallerIdentity
+                Resource: "*"
+              - Sid: ParityCloudTrailOptIn
+                Effect: Allow
+                Action:
+                  - cloudtrail:LookupEvents
+                Resource: "*"
+      Tags:
+        - Key: managed-by
+          Value: dawnfix
+
+Outputs:
+  RoleArn:
+    Description: The role ARN for left-role-arn / right-role-arn of the parity workflow (not secret).
+    Value: !GetAtt ParityRole.Arn

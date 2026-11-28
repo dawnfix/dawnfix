@@ -35,8 +35,11 @@ Hard rules:
 3. I run: gh secret set FLARE_CLOUDFLARE_API_TOKEN --repo <repo>. Further accounts:
    FLARE_CLOUDFLARE_API_TOKEN_2 to _5. Check with gh secret list (names only).
 4. Write .github/workflows/dawnfix-flare.yml: the caller shown at the top of
-   .github/workflows/flare.yml (it calls dawnfix/dawnfix/.github/workflows/flare.yml@v0; pin
-   @REF to freeze it), passing FLARE_CLOUDFLARE_API_TOKEN (and _2 to _5 if set) under
+   .github/workflows/flare.yml, pinned to the release: uses:
+   dawnfix/dawnfix/.github/workflows/flare.yml@<SHA> # REF, where SHA is the commit of the tag REF
+   (git ls-remote https://github.com/dawnfix/dawnfix refs/tags/REF 'refs/tags/REF^{}'; take the
+   ^{} line when there is one). Without the SHA, @REF. Never @v0 unless I ask: it is a moving tag
+   that follows every 0.x release. It passes FLARE_CLOUDFLARE_API_TOKEN (and _2 to _5 if set) under
    `secrets:`, with `permissions: { contents: read }`. (To keep the whole job in the repo
    instead: copy templates/github/workflows/dawnfix-flare.yml.)
    Offer flare.config.json at the repo root from flare/flare.config.example.json for hostnames

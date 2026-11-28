@@ -26,8 +26,10 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
 0. Tools: Node 20+ (for npx) and Python 3.11+. VERSION is the release the prompt I gave you
    names (the dawnfix.dev prompt says "for release X.Y.Z"); with none named, it is the latest on
    PyPI. Install the Python CLI of that release:
-   python3 -m venv "$HOME/.cache/dawnfix/venv" and "$HOME/.cache/dawnfix/venv/bin/pip" install "dawnfix==VERSION"
-   (pip install "dawnfix[gcp]==VERSION" if GCP is involved; without a VERSION, pip install dawnfix
+   python3 -m venv "$HOME/.cache/dawnfix/venv" and "$HOME/.cache/dawnfix/venv/bin/pip" install --no-cache-dir "dawnfix==VERSION"
+   (--no-cache-dir: pip's cached index may not list a release published minutes ago; still "No
+   matching distribution"? Wait a minute and run it again. pip install --no-cache-dir
+   "dawnfix[gcp]==VERSION" if GCP is involved; without a VERSION, pip install dawnfix
    and take VERSION from `dawnfix --version`: the last word it prints, which may follow a name such
    as dawnfix-core). Call the binary `dawnfix`. Fetch the repo at that release for the infra files:
    git clone --quiet --branch vVERSION https://github.com/dawnfix/dawnfix "$HOME/.cache/dawnfix-src"
@@ -43,21 +45,26 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    Ask whether the AWS account also holds other environments (production next to QC, say). If
    it does, tell me plainly what IAM cannot narrow: alarms without a prefix (every alarm in the
    account) and the load balancer and metric reads behind alb (account-wide). Then scope what
-   can be scoped: LogGroupPrefix to my log groups' prefix, alarms to a name prefix
-   (AlarmNamePrefix on the role, --alarm-prefix for init) or no alarms at all.
+   can be scoped: the log groups with up to four patterns (LogGroupPrefix, and LogGroupPrefix2-4
+   when my log groups have no narrow common prefix, e.g. /ecs/qc/* and /aws/lambda/qc-*: never
+   widen them to a prefix such as /* that also matches the other environment; init prints the
+   set), alarms to a name prefix (AlarmNamePrefix on the role, --alarm-prefix for init) or no
+   alarms at all.
    Check for an existing GitHub OIDC provider (aws iam list-open-id-connect-providers) and set
-   CreateOIDCProvider / ExistingOIDCProviderArn as the README says. Check the repo's OIDC
+   CreateOIDCProvider=false ExistingOIDCProviderArn=<its ARN> when there is one (init does this
+   check too when my AWS credentials are available), else CreateOIDCProvider=true. If I already
+   have a role (--aws-role-arn), RoleName is that role's name. Check the repo's OIDC
    subject: gh api repos/<repo>/actions/oidc/customization/sub. "use_immutable_subject": true
    means tokens say repo:OWNER@ID/REPO@ID:...; pass its sub_claim_prefix as SubjectPrefix, or
    the role can never be assumed (init prints it when gh can read it). Custom
    include_claim_keys: stop and tell me the template's trust cannot match. After I name the AWS profile:
    aws cloudformation deploy --stack-name dawnfix-read --template-file SRC/infra/aws/dawnfix-read-role.yaml
      --capabilities CAPABILITY_NAMED_IAM --region <region> --parameter-overrides GitHubOrg=.. GitHubRepo=.. Branch=..
-     LogGroupPrefix=.. [AlarmNamePrefix=..] [SubjectPrefix=..] ...
+     LogGroupPrefix=.. [LogGroupPrefix2=..] [AlarmNamePrefix=..] [SubjectPrefix=..] ...
    Read the RoleArn output (aws cloudformation describe-stacks ... --query "Stacks[0].Outputs").
    Verify (needs iam:SimulatePrincipalPolicy on my profile; the venv's python has boto3):
    "$HOME/.cache/dawnfix/venv/bin/python" SRC/infra/aws/verify_readonly.py <RoleArn> --log-group <group> --region <region>
-   [--aws-profile <admin profile>]. Exit 0: go on. Anything else: show the flagged actions, refuse
+   [--outside-log-group <a production log group>, in a shared account] [--aws-profile <admin profile>]. Exit 0: go on. Anything else: show the flagged actions, refuse
    the role, write its ARN nowhere. Then ask for log groups (offer aws logs describe-log-groups),
    whether to watch alarms, and an ALB glob like app/my-lb/* (or none).
 4. GCP: bash SRC/infra/gcp/setup-wif.sh --dry-run --branch <default branch> <PROJECT_ID> <owner/repo>.
@@ -71,7 +78,9 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    variable is needed) or --gcp-project/--gcp-wif-provider, --subject-prefix <prefix> if gh could
    not read it, --autonomy diagnose, --fix-prs-per-day 3, --phi-mode if logs can hold health or
    other sensitive personal data, --test-command "<the confirmed command>",
-   --install-command "<npm ci, pip install -e ., ...>".
+   --install-command "<npm ci, pip install -e ., ...>", and --node-version <the Node major my CI
+   uses, e.g. 22> when the tests need a Node the repo does not name in .nvmrc, .node-version or
+   package.json engines.node (the fix job sets those up by itself).
    autonomy: diagnose to start (issues only); plan = an issue with the planned fix; draft-pr =
    failing test + fix as a draft PR, never merged. test.command: plain words only (no quotes,
    ; && | or $); leave it out if there are no tests (then issues only). On my yes, run it again

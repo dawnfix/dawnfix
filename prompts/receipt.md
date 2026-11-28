@@ -38,15 +38,27 @@ A. Locally:
 
 B. In CI (on my yes, through a PR, never on the default branch):
 1. Write .github/workflows/dawnfix-receipt.yml: the caller shown at the top of
-   .github/workflows/receipt.yml (it calls dawnfix/dawnfix/.github/workflows/receipt.yml@v0;
-   pin @REF to freeze it), with `permissions: { contents: write, deployments: read,
+   .github/workflows/receipt.yml, pinned to the release: uses:
+   dawnfix/dawnfix/.github/workflows/receipt.yml@<SHA> # REF, where SHA is the commit of the tag REF
+   (git ls-remote https://github.com/dawnfix/dawnfix refs/tags/REF 'refs/tags/REF^{}'; take the
+   ^{} line when there is one). Without the SHA, @REF. Never @v0 unless I ask: it is a moving tag
+   that follows every 0.x release. With `permissions: { contents: write, deployments: read,
    id-token: write }`. (To keep the whole job in the repo instead: copy
    templates/github/workflows/dawnfix-receipt.yml and set the variables its header lists.)
    It runs on each successful deployment_status to production and daily for the last 5 days.
-2. Role: receipt/iam/receipt-ce-read-policy.json as permissions and
-   receipt/iam/github-oidc-trust-policy.json (ACCOUNT_ID and OWNER/REPO filled in) as trust; it
-   trusts only the GitHub environment dawnfix-receipt. Show the aws iam create-role and
-   put-role-policy commands; I run them with an admin profile. Create the environment
+2. Check the repo's OIDC subject first: gh api repos/<repo>/actions/oidc/customization/sub.
+   "use_immutable_subject": true means its tokens say repo:OWNER@ID/REPO@ID:..., not
+   repo:OWNER/REPO:...: use its sub_claim_prefix (repo:OWNER@ID/REPO@ID) in place of
+   repo:OWNER/REPO in the trust (SubjectPrefix=<it> with the CloudFormation template), or the role
+   can never be assumed. Custom include_claim_keys: stop and tell me the trust cannot match.
+   Role: the stack receipt/iam/receipt-role.yaml (aws cloudformation deploy --capabilities
+   CAPABILITY_NAMED_IAM --parameter-overrides GitHubOrg=.. GitHubRepo=.. [SubjectPrefix=..]
+   CreateOIDCProvider=.. [ExistingOIDCProviderArn=..]; aws iam list-open-id-connect-providers
+   shows whether the account has GitHub's provider already), or by hand:
+   receipt/iam/receipt-ce-read-policy.json as permissions and
+   receipt/iam/github-oidc-trust-policy.json (ACCOUNT_ID and OWNER/REPO filled in; repo:OWNER/REPO
+   replaced by the sub_claim_prefix for the immutable subject) as trust. Either way it trusts
+   only the GitHub environment dawnfix-receipt. Show the commands; I run them with an admin profile. Create the environment
    dawnfix-receipt in the repo (gh api -X PUT repos/<repo>/environments/dawnfix-receipt) on my yes.
 3. Inputs under `with:`: role-arn (not secret), and optionally environment (default
    production), window (default 3d), tag-key. No key is needed. Optional: the Enterprise key DAWNFIX_ENTERPRISE_KEY,

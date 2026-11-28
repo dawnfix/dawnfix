@@ -4,11 +4,12 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
-import { BIN, CLI_DIR, REPO_ROOT, fakeGh, fakeGitLsRemote, repo, run } from './helpers.mjs';
+import { BIN, CLI_DIR, REPO_ROOT, fakeAws, fakeGh, fakeGitLsRemote, repo, run } from './helpers.mjs';
 
 const VERSION = JSON.parse(readFileSync(join(CLI_DIR, 'package.json'), 'utf8')).version;
 const SCHEMA = JSON.parse(readFileSync(join(REPO_ROOT, 'core', 'schema', 'config.schema.json'), 'utf8'));
 const { validate } = await import('../src/schema.mjs');
+const { logGroupPatterns } = await import('../src/scope.mjs');
 const actionlint = spawnSync('actionlint', ['-version']).status === 0;
 
 test('--version and --help', () => {
@@ -200,13 +201,15 @@ test('init: alb, alarm prefix, phi_mode, fix_prs_per_day and region reach the co
   assert.equal(cfg.limits.fix_prs_per_day, 1);
   const wf = parse(readFileSync(join(dir, '.github/workflows/dawnfix.yml'), 'utf8'));
   assert.equal(wf.jobs.dawnfix.with['aws-region'], 'eu-central-1', 'STS in the source region, not us-east-1');
-  // The role: log groups narrowed to their common prefix, alarms to the prefix, in the source region.
+  // The role: one pattern per log group, alarms to the prefix, in the source region.
   assert.match(r.out, /--capabilities CAPABILITY_NAMED_IAM --region eu-central-1/);
-  assert.match(r.out, /LogGroupPrefix='\/ecs\/qc-\*' AlarmNamePrefix='qc-'/);
+  assert.match(r.out, /LogGroupPrefix='\/ecs\/qc-api\*' LogGroupPrefix2='\/ecs\/qc-worker\*' AlarmNamePrefix='qc-'/);
+  assert.match(r.out, /Log groups the role may read: \/ecs\/qc-api\*, \/ecs\/qc-worker\*\./);
   assert.match(r.out, /Load balancer and metric reads \(alb\) cannot be scoped in IAM: they are account-wide/);
   // The local dry run uses the developer's own credentials; the CI dry run the role.
   assert.match(r.out, /dry run uses YOUR OWN\n {3}AWS credentials/);
-  assert.match(r.out, new RegExp(`pip install "dawnfix==${VERSION.replace(/\./g, '\\.')}"`));
+  assert.match(r.out, new RegExp(`pip install --no-cache-dir "dawnfix==${VERSION.replace(/\./g, '\\.')}"`));
+  assert.match(r.out, /No matching distribution" for a release published minutes ago\? Wait a minute and run it again/);
   assert.match(r.out, /dry_run=true {3}# in CI, with the read-only role/);
   assert.match(r.out, /put the same ARN in role: of \.dawnfix\.yml/);
   for (const [args, msg] of [
@@ -219,6 +222,77 @@ test('init: alb, alarm prefix, phi_mode, fix_prs_per_day and region reach the co
     assert.equal(bad.code, 2, args.join(' '));
     assert.match(bad.err, msg);
   }
+});
+
+test('the role\'s log group patterns: one per log group, never widened to "/*" for two families', () => {
+  // A QC environment in an account shared with production: ECS and Lambda log groups.
+  assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/ecs/qc/worker', '/aws/lambda/qc-billing']),
+    { patterns: ['/aws/lambda/qc-billing*', '/ecs/qc/api*', '/ecs/qc/worker*'], merged: false });
+  // a group covered by another's pattern is dropped; a trailing * is taken as given
+  assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/ecs/qc/api-v2', '/aws/lambda/qc-*']).patterns, ['/aws/lambda/qc-*', '/ecs/qc/api*']);
+  assert.deepEqual(logGroupPatterns([]).patterns, ['*']);
+  assert.deepEqual(logGroupPatterns(['has space']).patterns, ['*']);
+  // past four, the closest two merge into their common prefix, and that is flagged
+  const many = logGroupPatterns(['/ecs/qc/a', '/ecs/qc/b', '/aws/lambda/qc-x', '/aws/lambda/qc-y', '/aws/rds/qc/error']);
+  assert.equal(many.merged, true);
+  assert.equal(many.patterns.length, 4);
+  assert.deepEqual(many.patterns, ['/aws/lambda/qc-*', '/aws/rds/qc/error*', '/ecs/qc/a*', '/ecs/qc/b*']);
+  const r = run(['init', '--dry-run', '--log-group', '/ecs/qc/api', '--log-group', '/ecs/qc/worker', '--log-group', '/aws/lambda/qc-billing', '--no-alarms'], { cwd: repo() });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /RoleName=dawnfix-read-shop-api LogGroupPrefix='\/aws\/lambda\/qc-billing\*' LogGroupPrefix2='\/ecs\/qc\/api\*' LogGroupPrefix3='\/ecs\/qc\/worker\*'\n/);
+  assert.doesNotMatch(r.out, /LogGroupPrefix='\/\*'/);
+  const six = run(['init', '--dry-run', '--no-alarms', ...['a1', 'a2', 'b1', 'b2', 'c1', 'd1'].flatMap((g) => ['--log-group', `/x/${g}`])], { cwd: repo() });
+  assert.match(six.out, /More than 4 log group families: the closest were merged/);
+});
+
+test('init --node-version: the caller passes node-version to the fix job', () => {
+  const dir = repo();
+  const r = run(['init', '--yes', '--log-group', 'a', '--no-alarms', '--autonomy', 'draft-pr', '--test-command', 'npm test',
+    '--install-command', 'npm ci', '--node-version', '22'], { cwd: dir });
+  assert.equal(r.code, 0, r.err);
+  const wf = parse(readFileSync(join(dir, '.github/workflows/dawnfix.yml'), 'utf8'));
+  assert.equal(wf.jobs.dawnfix.with['node-version'], '22');
+  assert.equal(wf.jobs.dawnfix.with['install-command'], 'npm ci');
+  const reusable = parse(readFileSync(join(REPO_ROOT, 'public', '.github', 'workflows', 'dawnfix.yml'), 'utf8'));
+  for (const k of Object.keys(wf.jobs.dawnfix.with)) assert.ok(k in reusable.on.workflow_call.inputs, k);
+  const bad = run(['init', '--dry-run', '--log-group', 'a', '--node-version', '22; rm -rf /'], { cwd: repo() });
+  assert.equal(bad.code, 2);
+  assert.match(bad.err, /--node-version must be a Node version/);
+  assert.doesNotMatch(run(['init', '--dry-run', '--log-group', 'a'], { cwd: repo() }).out, /node-version:/);
+});
+
+test('init --aws-role-arn: the stack keeps the role\'s own name', () => {
+  const r = run(['init', '--dry-run', '--log-group', 'qc-api', '--no-alarms', '--aws-role-arn', 'arn:aws:iam::123456789012:role/qc-dawnfix-reader'], { cwd: repo() });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /RoleName=qc-dawnfix-reader LogGroupPrefix='qc-api\*'/);
+  assert.doesNotMatch(r.out, /RoleName=dawnfix-read-shop-api/);
+  const p = run(['init', '--dry-run', '--log-group', 'qc-api', '--no-alarms', '--aws-role-arn', 'arn:aws:iam::123456789012:role/ci/qc-reader'], { cwd: repo() });
+  assert.match(p.out, /RoleName=qc-reader /);
+});
+
+test('init and doctor online: an existing GitHub OIDC provider is reused, a missing one created', () => {
+  const git = fakeGitLsRemote('c'.repeat(40), `v${VERSION}`);
+  const arn = 'arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com';
+  const aws = fakeAws({ providers: ['arn:aws:iam::123456789012:oidc-provider/gitlab.com', arn] });
+  const dir = repo();
+  let r = run(['init', '--yes', '--log-group', 'qc-api', '--no-alarms'], { cwd: dir, path: `${git}:${aws}:${fakeGh()}`, online: true });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, new RegExp(`CreateOIDCProvider=false ExistingOIDCProviderArn=${arn.replace(/[.]/g, '\\.')} RoleName=dawnfix-read-shop-api`));
+  assert.match(r.out, /has GitHub's OIDC provider already/);
+  assert.doesNotMatch(r.out, /CreateOIDCProvider=true/);
+  assert.match(readFileSync(join(aws, 'aws.log'), 'utf8'), /^iam list-open-id-connect-providers --output json$/m);
+  const d = run(['doctor'], { cwd: dir, path: `${aws}:${fakeGh()}`, online: true });
+  assert.match(d.out, /ok {4}GitHub's OIDC provider exists in the AWS account your credentials reach/);
+  // none in the account: the stack creates it, and doctor warns
+  const none = fakeAws({ providers: [] });
+  r = run(['init', '--dry-run', '--log-group', 'qc-api', '--no-alarms'], { cwd: repo(), path: `${git}:${none}:${fakeGh()}`, online: true });
+  assert.match(r.out, /CreateOIDCProvider=true RoleName=/);
+  assert.match(r.out, /GitHub's OIDC provider is not in the account your AWS credentials reach yet/);
+  assert.match(run(['doctor'], { cwd: dir, path: `${none}:${fakeGh()}`, online: true }).out, /warn {2}no GitHub OIDC provider in the AWS account/);
+  // no credentials: the 0.5.1 output with how to check
+  r = run(['init', '--dry-run', '--log-group', 'qc-api', '--no-alarms'], { cwd: repo(), path: `${git}:${fakeGh()}`, online: true });
+  assert.match(r.out, /CreateOIDCProvider=true RoleName=/);
+  assert.match(r.out, /aws iam list-open-id-connect-providers shows it/);
 });
 
 test('init: alarms without a prefix are named account-wide', () => {

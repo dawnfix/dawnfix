@@ -11,6 +11,7 @@ import CONFIG_SCHEMA from '../../core/schema/config.schema.json';
 import { pushRestrictionVerdict } from './bitbucket-check.mjs';
 import { hasDawnfix as bbHasDawnfix, SECRETS as BITBUCKET_SECRETS, versionOf as bbVersionOf } from './bitbucket.mjs';
 import { hasDawnfix, INTEGRITY, SECRETS as GITLAB_SECRETS } from './gitlab.mjs';
+import { GITHUB_ISSUER, oidcProvider } from './aws.mjs';
 import { oidcSubject } from './github.mjs';
 import { detectRepo } from './repo.mjs';
 import { validate } from './schema.mjs';
@@ -262,6 +263,16 @@ export async function doctor(argv, io) {
           + '(infra/aws/dawnfix-read-role.yaml 0.5.1 or later), or AWS refuses AssumeRoleWithWebIdentity');
       } else if (s.kind === 'custom') {
         bad(`${repo.slug} customizes its OIDC subject (claims ${s.keys.join(', ')}): the role template's trust cannot match it; write the sub condition by hand`);
+      }
+    }
+    if (sources.includes('aws')) {
+      // GitHub's OIDC provider in the account the user's own AWS credentials reach (read-only).
+      const p = oidcProvider(GITHUB_ISSUER, { env: io.env, cwd: repo.root });
+      if (p.kind === 'exists') {
+        ok(`GitHub's OIDC provider exists in the AWS account your credentials reach (${p.arn}); a new role stack takes CreateOIDCProvider=false ExistingOIDCProviderArn=${p.arn}`);
+      } else if (p.kind === 'none') {
+        warn('no GitHub OIDC provider in the AWS account your credentials reach: if the role is in that account, '
+          + 'deploy its stack with CreateOIDCProvider=true, or AWS refuses AssumeRoleWithWebIdentity');
       }
     }
     if (sources.includes('gcp') && !/gcp-wif-provider|DAWNFIX_GCP_WIF_PROVIDER/.test(text)) bad('a GCP source but no gcp-wif-provider in the workflow');

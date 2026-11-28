@@ -48,7 +48,7 @@ class FakeIam:
     """Builds the exact Stubber call sequence verify() makes."""
 
     def __init__(self, allowed=(), denied_reads=(), inline=None, attached=(), trust=GOOD_TRUST, log_groups=(),
-                 profile=vr.DEFAULT_PROFILE, role=ROLE):
+                 profile=vr.DEFAULT_PROFILE, role=ROLE, outside=(), outside_allowed=()):
         self.client = iam_client()
         self.stub = Stubber(self.client)
         reads = profile.required + profile.expected
@@ -71,6 +71,11 @@ class FakeIam:
             acts = scoped + log_writes
             self.stub.add_response("simulate_principal_policy", results(decide(acts)),
                                    {"PolicySourceArn": role, "ActionNames": acts, "ResourceArns": [arn]})
+        for g in outside:
+            arn = f"arn:aws:logs:us-east-1:123456789012:log-group:{g}"
+            self.stub.add_response("simulate_principal_policy", results(
+                {a: ("allowed" if g in outside_allowed else "implicitDeny") for a in scoped}),
+                {"PolicySourceArn": role, "ActionNames": scoped, "ResourceArns": [arn]})
         inline = {"dawnfix-read-only": template_policy()} if inline is None else inline
         self.stub.add_response("list_role_policies", {"PolicyNames": list(inline), "IsTruncated": False},
                                {"RoleName": role_name})
@@ -107,6 +112,23 @@ def test_template_role_passes(capsys):
     out = capsys.readouterr().out
     assert rc == 0, out
     assert "read-only, OK" in out
+
+
+def test_outside_log_groups_must_be_denied(capsys):
+    # A QC role in an account shared with production: QC's groups readable, production's not.
+    qc, prod = ["/ecs/qc/api", "/aws/lambda/qc-billing"], ["/ecs/prod/api", "/aws/lambda/prod-billing"]
+    f = FakeIam(log_groups=qc, outside=prod)
+    args = [ROLE] + [x for g in qc for x in ("--log-group", g)] + [x for g in prod for x in ("--outside-log-group", g)]
+    rc = vr.main(args, iam=f.client)
+    f.done()
+    first = capsys.readouterr().out
+    assert rc == 0 and "read-only, OK" in first, first
+    f = FakeIam(log_groups=qc, outside=prod, outside_allowed={"/aws/lambda/prod-billing"})
+    rc = vr.main(args + ["--json"], iam=f.client)
+    f.done()
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and not out["ok"]
+    assert out["outside_reads"] == ["logs:FilterLogEvents on /aws/lambda/prod-billing"]
 
 
 def test_without_log_groups_scoped_reads_are_reported_unchecked():

@@ -136,8 +136,8 @@ per account: about 8 + 5 per script + 5 per zone.
 
 ## Daily audit in CI (free)
 
-The reusable workflow `dawnfix/dawnfix/.github/workflows/flare.yml@v0` (the caller is in its
-header; the copy-it-yourself form is `templates/github/workflows/dawnfix-flare.yml`; or give
+The reusable workflow `dawnfix/dawnfix/.github/workflows/flare.yml`, pinned to a release (its
+commit SHA with a `# vX.Y.Z` comment, not the moving `@v0`; the caller is in its header; the copy-it-yourself form is `templates/github/workflows/dawnfix-flare.yml`; or give
 `prompts/flare-ci.md` to your coding agent) runs `node flare/dist/cli.js` from the public
 repo at its release tag every day at 05:17 UTC in the customer's GitHub Actions, with their read-only
 token as the GitHub secret `FLARE_CLOUDFLARE_API_TOKEN` (`_2` .. `_5` for more accounts):

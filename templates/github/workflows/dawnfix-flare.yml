@@ -9,7 +9,8 @@
 # token sees, plus the wrangler files in this repo, with the bundled CLI and plain node.
 #
 # The copy-it-yourself form. The short way is the reusable workflow
-# dawnfix/dawnfix/.github/workflows/flare.yml@v0, which runs exactly this job; below the
+# dawnfix/dawnfix/.github/workflows/flare.yml (pinned to a release: its commit SHA # vX.Y.Z,
+# not the moving @v0), which runs exactly this job; below the
 # marker line this file is kept equal to it.
 #
 # Setup (flare/README.md, or prompts/flare-ci.md for a coding agent): copy this file to
@@ -63,7 +64,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job runs flare/dist/cli.js from the tag
 # v<DAWNFIX_VERSION>. CORE_REF is the fallback: another tag or commit SHA to run it from.
 env:
-  DAWNFIX_VERSION: "0.5.1"
+  DAWNFIX_VERSION: "0.5.2"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
 
 jobs:

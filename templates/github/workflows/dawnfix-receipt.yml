@@ -13,7 +13,8 @@
 # comment fills in, provisional until every after-day has settled, then final.
 #
 # The copy-it-yourself form. The short way is the reusable workflow
-# dawnfix/dawnfix/.github/workflows/receipt.yml@v0, which runs exactly this job; below the
+# dawnfix/dawnfix/.github/workflows/receipt.yml (pinned to a release: its commit SHA # vX.Y.Z,
+# not the moving @v0), which runs exactly this job; below the
 # marker line this file is kept equal to it.
 #
 # Setup (receipt/README.md, or prompts/receipt.md for a coding agent): copy this file to
@@ -78,7 +79,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job installs dawnfix==DAWNFIX_VERSION (core
 # and receipt) from PyPI. CORE_REF is the fallback: a tag or commit SHA to install from git.
 env:
-  DAWNFIX_VERSION: "0.5.1"
+  DAWNFIX_VERSION: "0.5.2"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
 
 jobs:

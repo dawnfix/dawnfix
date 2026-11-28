@@ -2,7 +2,8 @@
 """Verify that a Dawnfix AWS role is read-only before the workflow is allowed to use it.
 
     python verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-read \
-        [--log-group my-api-prod ...] [--region us-east-1] [--aws-profile admin] [--json]
+        [--log-group /ecs/qc/api ...] [--outside-log-group /ecs/prod/api ...] \
+        [--region us-east-1] [--aws-profile admin] [--json]
     python verify_readonly.py arn:aws:iam::123456789012:role/fleet-read --profile fleet
 
 `--profile` picks which role is being checked (default `dawnfix`, the error-log read role;
@@ -17,7 +18,10 @@ Run it with the customer's own (admin) credentials, not the role's. Three checks
    every write or secret-reading action in WRITE_ACTIONS must be denied, against "*" and
    against each given log group, and so must the Logs Insights reads in CROSS_SCOPE_READS
    (their results are not scoped to a log group); every action in REQUIRED_READ_ACTIONS (what
-   dawnfix-core calls) must be allowed.
+   dawnfix-core calls) must be allowed. With --outside-log-group (log groups of other
+   environments in a shared account, production next to QC), the log reads must be DENIED on
+   each of those: the role's log group patterns (LogGroupPrefix, LogGroupPrefix2-4) do not
+   reach them.
 2. Policy scan: every Allow statement in the role's inline and attached policies may only
    grant actions inside READ_ONLY_PATTERNS, and no pattern that covers CROSS_SCOPE_READS.
    The simulator matches resources literally, so a
@@ -146,11 +150,13 @@ class Report:
     denied_expected: list[str] = field(default_factory=list)
     extra_grants: list[str] = field(default_factory=list)  # "policy: action"
     trust_problems: list[str] = field(default_factory=list)
+    outside_reads: list[str] = field(default_factory=list)  # "action on log group" (--outside-log-group)
     unchecked: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        return not (self.allowed_writes or self.denied_required or self.extra_grants or self.trust_problems)
+        return not (self.allowed_writes or self.denied_required or self.extra_grants or self.trust_problems
+                    or self.outside_reads)
 
     def as_dict(self) -> dict:
         return {
@@ -161,6 +167,7 @@ class Report:
             "denied_expected": self.denied_expected,
             "extra_grants": self.extra_grants,
             "trust_problems": self.trust_problems,
+            "outside_reads": self.outside_reads,
             "unchecked": self.unchecked,
         }
 
@@ -287,7 +294,7 @@ def trust_problems(trust: dict, external_id_required: bool = False) -> list[str]
 
 
 def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
-           profile: RoleProfile = DEFAULT_PROFILE) -> Report:
+           profile: RoleProfile = DEFAULT_PROFILE, outside_log_groups=()) -> Report:
     partition, account, role_name = parse_role_arn(role_arn)
     report = Report(role_arn)
 
@@ -305,9 +312,9 @@ def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
     scoped_reads = [a for a in all_reads if a in profile.log_group_scoped]
     log_writes = [a for a in profile.writes if a.startswith("logs:")]
     if not scoped_reads:
-        if log_groups:
+        if log_groups or outside_log_groups:
             report.unchecked.append(f"--log-group ignored: the {profile.name} role reads no logs")
-        log_groups = ()
+        log_groups = outside_log_groups = ()
     elif not log_groups:
         report.unchecked.append(
             "log-group-scoped reads (" + ", ".join(scoped_reads) + "): pass --log-group to check them")
@@ -320,6 +327,10 @@ def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
         for a in scoped_reads:
             if d.get(a) != "allowed":
                 (report.denied_required if a in profile.required else report.denied_expected).append(f"{a} on {name}")
+    # Log groups of other environments (a shared account): the scoped reads must not reach them.
+    for name in outside_log_groups:
+        d = simulate(iam, role_arn, scoped_reads, log_group_arn(partition, region, account, name))
+        report.outside_reads.extend(f"{a} on {name}" for a in scoped_reads if d.get(a) == "allowed")
 
     # 2. Policy scan. 3. Trust.
     report.extra_grants = extra_grants(policy_documents(iam, role_name), profile.read_only_patterns)
@@ -336,6 +347,7 @@ def render(report: Report) -> str:
         ("required read actions denied", report.denied_required),
         ("grants outside the read-only scope", report.extra_grants),
         ("trust policy", report.trust_problems),
+        ("log reads allowed on --outside-log-group (narrow LogGroupPrefix, LogGroupPrefix2-4)", report.outside_reads),
         ("expected read actions denied (not fatal)", report.denied_expected),
         ("not checked", report.unchecked),
     ):
@@ -349,6 +361,8 @@ def main(argv=None, iam=None) -> int:
     p = argparse.ArgumentParser(description="Check that a Dawnfix AWS role is read-only.")
     p.add_argument("role_arn")
     p.add_argument("--log-group", action="append", default=[], help="log group to check scoped reads against (repeat)")
+    p.add_argument("--outside-log-group", action="append", default=[],
+                   help="log group the role must NOT read, e.g. production's in an account shared with QC (repeat)")
     p.add_argument("--region", default="us-east-1", help="region of the log groups (default us-east-1)")
     p.add_argument("--profile", default="dawnfix", metavar="{" + ",".join(ROLE_PROFILES) + "}",
                    help="which role this is: dawnfix (error-log read role, default) or fleet "
@@ -368,7 +382,8 @@ def main(argv=None, iam=None) -> int:
         if iam is None:
             import boto3
             iam = boto3.session.Session(profile_name=aws_profile).client("iam")
-        report = verify(iam, args.role_arn, args.log_group, args.region, ROLE_PROFILES[args.profile])
+        report = verify(iam, args.role_arn, args.log_group, args.region, ROLE_PROFILES[args.profile],
+                        args.outside_log_group)
     except UsageError as e:
         print(f"verify_readonly: {e}", file=sys.stderr)
         return 2

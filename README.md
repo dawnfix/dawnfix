@@ -67,13 +67,15 @@ Renamed in v0.4.0: the secret `ANTHROPIC_API_KEY` is now `DAWNFIX_AI_API_KEY`, a
 template's variable `DAWNFIX_MODEL` is now `DAWNFIX_AI_MODEL`. The old names still work as a
 deprecated fallback for this release, with one notice in the run log.
 
-Later, switch `autonomy` to `plan` or `draft-pr` through a PR (and give `install-command`).
+Later, switch `autonomy` to `plan` or `draft-pr` through a PR (and give `install-command`; the
+fix job sets up the Node.js of `.nvmrc`, `.node-version` or `package.json` `engines.node`, or the
+`node-version` input, before it).
 For draft PRs that trigger your CI, set a GitHub App (`pr-app-id`,
 `DAWNFIX_PR_APP_PRIVATE_KEY`) or a fine-grained token (`DAWNFIX_PR_TOKEN`) as the PR author.
 
 ### The workflows
 
-| Reusable workflow (`uses: dawnfix/dawnfix/.github/workflows/<file>@v0`) | Copy-it-yourself template |
+| Reusable workflow (`uses: dawnfix/dawnfix/.github/workflows/<file>@<commit SHA> # vX.Y.Z`) | Copy-it-yourself template |
 |---|---|
 | [dawnfix.yml](.github/workflows/dawnfix.yml): the read job and the diagnose or fix agent | [templates/github/workflows/dawnfix.yml](templates/github/workflows/dawnfix.yml) |
 | [parity.yml](.github/workflows/parity.yml): config drift between two AWS environments | [dawnfix-parity.yml](templates/github/workflows/dawnfix-parity.yml) |
@@ -87,8 +89,9 @@ ended, and it only opens draft PRs). GitHub checks every job's permissions again
 caller's before the run starts, even the jobs `autonomy: diagnose` skips, so keep all four.
 `npx dawnfix init` pins the main workflow to its own release, as the tag's commit SHA with a
 `# vX.Y.Z` comment (the tag itself when it cannot read the SHA), because that workflow gets
-`id-token` and your AI key. `@v0` follows every 0.x release, a moving tag: use it only on
-purpose (`init --ref v0`). Each release installs the
+`id-token` and your AI key. Pin the Parity, Flare and Receipt callers the same way (the
+prompts do): `git ls-remote https://github.com/dawnfix/dawnfix refs/tags/vX.Y.Z` prints the
+SHA. `@v0` follows every 0.x release, a moving tag: use it only on purpose (`init --ref v0`). Each release installs the
 same version of the PyPI package `dawnfix` and loads the agent's instructions from
 `prompts/ci/` at its own tag. Fallback, without PyPI: the `core-ref` input (a tag or commit
 SHA of this repo) installs from git at that ref and loads the instructions from it.

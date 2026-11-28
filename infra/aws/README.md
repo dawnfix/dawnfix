@@ -6,7 +6,7 @@ repository** can assume through GitHub OIDC. No access keys exist anywhere.
 | What | Value |
 |---|---|
 | Trust | `token.actions.githubusercontent.com`, `aud = sts.amazonaws.com`, `sub = repo:ORG/REPO:ref:refs/heads/BRANCH` (or `repo:ORG/REPO:environment:NAME` when `Environment` is set; `SubjectPrefix` replaces `repo:ORG/REPO` for the immutable subject, below). Exact match, no wildcards |
-| Logs | `FilterLogEvents` on log groups matching `LogGroupPrefix` (default `*`). Nothing else: no Logs Insights, no `logs:Describe*` |
+| Logs | `FilterLogEvents` on log groups matching `LogGroupPrefix` (default `*`) and, when set, `LogGroupPrefix2`, `LogGroupPrefix3`, `LogGroupPrefix4`. Nothing else: no Logs Insights, no `logs:Describe*` |
 | CloudWatch | `DescribeAlarms` (on alarms named `AlarmNamePrefix*` when that is set, else every alarm), `GetMetricData` (account-wide: it takes no resource) |
 | ELB | `DescribeLoadBalancers`, `DescribeTargetGroups` (account-wide: they take no resource) |
 | Session | `MaxSessionDuration` 3600 s; the workflow asks for 900 s |
@@ -30,8 +30,20 @@ holds for the GitLab and Bitbucket templates, and `GetLogEvents`, `GetMetricStat
 When the account also holds production (or any environment Dawnfix should not see), know what
 IAM can narrow and what it cannot:
 
-- Logs: `LogGroupPrefix` (for example `/ecs/qc-*`). `npx dawnfix init` prints the common prefix
-  of the log groups you name.
+- Logs: up to four name patterns, each ending in `*`: `LogGroupPrefix` and the optional
+  `LogGroupPrefix2`, `LogGroupPrefix3`, `LogGroupPrefix4`. One environment's log groups often
+  have no narrow prefix in common (`/ecs/qc/*` and `/aws/lambda/qc-*`); their common prefix
+  `/*` would read production too, so give each family its own pattern:
+
+  ```sh
+  --parameter-overrides ... LogGroupPrefix='/ecs/qc/*' LogGroupPrefix2='/aws/lambda/qc-*'
+  ```
+
+  `LogGroupPrefix` alone works as before (0.5.1 stacks need no change). With an extra pattern
+  set, `LogGroupPrefix` must not stay `*` (the template's `Rules` refuse it). `npx dawnfix init`
+  prints one pattern per log group you name (`NAME*`), merging the closest only past four, and
+  says so when it did. Check the result with `verify_readonly.py --log-group <qc group>
+  --outside-log-group <production group>`: the reads must reach the first and not the second.
 - Alarms: `alarms: true` reads every alarm in ALARM in the account. Set `alarm_prefix` in
   `.dawnfix.yml` (`init --alarm-prefix`) and the same value as `AlarmNamePrefix` here, which
   scopes `cloudwatch:DescribeAlarms` to `arn:...:alarm:<prefix>*` (the IAM reference lists the
@@ -90,6 +102,10 @@ Check first:
 aws iam list-open-id-connect-providers \
   --query "OpenIDConnectProviderList[?ends_with(Arn, '/token.actions.githubusercontent.com')].Arn" --output text
 ```
+
+`npx dawnfix init` runs that check with your own AWS credentials when it can and prints the
+matching parameters; without credentials (or with `DAWNFIX_OFFLINE=1`) it prints
+`CreateOIDCProvider=true` and a note. `npx dawnfix doctor` says whether the provider exists.
 
 - Nothing printed: keep `CreateOIDCProvider=true`.
 - An ARN printed: set `CreateOIDCProvider=false` and `ExistingOIDCProviderArn=<that ARN>`. The

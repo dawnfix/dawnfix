@@ -13,7 +13,8 @@ holds every Dawnfix CLI (`dawnfix`, `logbill`, `parity`, `sweeper`, `leastpriv`,
 `make install test` (an editable install of this tool and `../core`).
 
 It runs in the customer's own GitHub Actions: the reusable `.github/workflows/receipt.yml`
-(called as `dawnfix/dawnfix/.github/workflows/receipt.yml@v0`; copy-it-yourself form
+(called as `dawnfix/dawnfix/.github/workflows/receipt.yml@<commit SHA> # vX.Y.Z`, pinned to a
+release; copy-it-yourself form
 `templates/github/workflows/dawnfix-receipt.yml`) fires on every successful `deployment_status` to the production environment
 and re-runs the last 5 days' deploys daily, so the comment goes from "waiting for data" to
 provisional to final. The comment stays in GitHub. Setup steps are in the workflow's header;
@@ -69,6 +70,12 @@ repo names (the repo travels only as the `X-Dawnfix-Repo` header, as for Parity 
 `tests/test_ingest.py` and `tests/e2e/test_receipt_workflow.py` check it.
 
 ## Permissions
+
+`iam/receipt-role.yaml` deploys both documents below as one CloudFormation stack, with
+`SubjectPrefix` for a repository on GitHub's immutable OIDC subject (`gh api
+repos/OWNER/REPO/actions/oidc/customization/sub` shows `"use_immutable_subject": true`; pass its
+`sub_claim_prefix`, `repo:OWNER@ID/REPO@ID`). By hand, put that prefix in place of
+`repo:OWNER/REPO` in the trust.
 
 `iam/receipt-ce-read-policy.json`: `ce:GetCostAndUsage` only (the guard in
 `src/dawnfix_receipt/guard.py`, on dawnfix-core's `make_client`, refuses every other call

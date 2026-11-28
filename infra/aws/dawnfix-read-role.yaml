@@ -12,7 +12,7 @@ Metadata:
       - Label: { default: "GitHub OIDC provider (one per AWS account)" }
         Parameters: [CreateOIDCProvider, ExistingOIDCProviderArn]
       - Label: { default: "Scope" }
-        Parameters: [RoleName, LogGroupPrefix, AlarmNamePrefix]
+        Parameters: [RoleName, LogGroupPrefix, LogGroupPrefix2, LogGroupPrefix3, LogGroupPrefix4, AlarmNamePrefix]
     ParameterLabels:
       CreateOIDCProvider: { default: "Create the GitHub OIDC provider?" }
       ExistingOIDCProviderArn: { default: "Existing provider ARN (when not creating)" }
@@ -74,6 +74,27 @@ Parameters:
       "/aws/lambda/api-*"). The default "*" allows every log group in the account.
     AllowedPattern: "^[A-Za-z0-9_./#-]*\\*$"
     ConstraintDescription: must be a log group name prefix ending in *
+  LogGroupPrefix2:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional. A second log group name pattern ending in *, for log groups with no narrow
+      prefix in common with LogGroupPrefix (say "/aws/lambda/qc-*" next to "/ecs/qc/*"). Set
+      LogGroupPrefix too: its default "*" allows every log group. npx dawnfix init prints the set.
+    AllowedPattern: "^([A-Za-z0-9_./#-]*\\*)?$"
+    ConstraintDescription: empty, or a log group name prefix ending in *
+  LogGroupPrefix3:
+    Type: String
+    Default: ""
+    Description: Optional. A third log group name pattern ending in * (see LogGroupPrefix2).
+    AllowedPattern: "^([A-Za-z0-9_./#-]*\\*)?$"
+    ConstraintDescription: empty, or a log group name prefix ending in *
+  LogGroupPrefix4:
+    Type: String
+    Default: ""
+    Description: Optional. A fourth log group name pattern ending in * (see LogGroupPrefix2).
+    AllowedPattern: "^([A-Za-z0-9_./#-]*\\*)?$"
+    ConstraintDescription: empty, or a log group name prefix ending in *
   AlarmNamePrefix:
     Type: String
     Default: ""
@@ -89,12 +110,25 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref ExistingOIDCProviderArn, ""]]
         AssertDescription: ExistingOIDCProviderArn is required when CreateOIDCProvider is false.
+  ExtraLogGroupPrefixesNeedANarrowFirst:
+    RuleCondition: !Or
+      - !Not [!Equals [!Ref LogGroupPrefix2, ""]]
+      - !Not [!Equals [!Ref LogGroupPrefix3, ""]]
+      - !Not [!Equals [!Ref LogGroupPrefix4, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref LogGroupPrefix, "*"]]
+        AssertDescription: >-
+          LogGroupPrefix2-4 add log groups to LogGroupPrefix; with LogGroupPrefix left at "*" the
+          role would still read every log group. Set LogGroupPrefix to the first pattern.
 
 Conditions:
   CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
   HasEnvironment: !Not [!Equals [!Ref Environment, ""]]
   HasSubjectPrefix: !Not [!Equals [!Ref SubjectPrefix, ""]]
   HasAlarmPrefix: !Not [!Equals [!Ref AlarmNamePrefix, ""]]
+  HasLogGroupPrefix2: !Not [!Equals [!Ref LogGroupPrefix2, ""]]
+  HasLogGroupPrefix3: !Not [!Equals [!Ref LogGroupPrefix3, ""]]
+  HasLogGroupPrefix4: !Not [!Equals [!Ref LogGroupPrefix4, ""]]
 
 Resources:
   GitHubOIDCProvider:
@@ -143,11 +177,15 @@ Resources:
                 Effect: Allow
                 Action:
                   - logs:FilterLogEvents
-                # Covers both log-group:NAME and log-group:NAME:log-stream:* forms.
-                Resource: !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:${LogGroupPrefix}"
+                # Each pattern covers both log-group:NAME and log-group:NAME:log-stream:* forms.
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:${LogGroupPrefix}"
+                  - !If [HasLogGroupPrefix2, !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:${LogGroupPrefix2}", !Ref AWS::NoValue]
+                  - !If [HasLogGroupPrefix3, !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:${LogGroupPrefix3}", !Ref AWS::NoValue]
+                  - !If [HasLogGroupPrefix4, !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:${LogGroupPrefix4}", !Ref AWS::NoValue]
               # Nothing else of logs: no Logs Insights and no logs:Describe*. GetQueryResults
               # cannot be scoped to a log group, and with DescribeQueries it reads the results
-              # of every principal's queries in the account, past LogGroupPrefix.
+              # of every principal's queries in the account, past the log group patterns.
               - Sid: AlarmsInScope
                 Effect: Allow
                 Action:
