@@ -13,7 +13,7 @@ import { gitlabNextSteps, hasDawnfix, includeSnippet, renderGitlabCi } from './g
 import { GITHUB_ISSUER, GITLAB_ISSUER, bitbucketIssuer, oidcProvider, providerOverrides, roleNameOf } from './aws.mjs';
 import { oidcSubject, releaseSha, SUBJECT_PREFIX } from './github.mjs';
 import { detectCommands, detectRepo } from './repo.mjs';
-import { scopeOverrides, sharedAccountNote, verifyArgs } from './scope.mjs';
+import { scopeOverrides, sharedAccountNote, verifyLines } from './scope.mjs';
 import { checkTarget, safeWrite, UnsafePath } from './safe-write.mjs';
 import { validate } from './schema.mjs';
 import { MAJOR_REF, RAW, REPO_URL, TAG, VERSION } from './version.mjs';
@@ -240,10 +240,7 @@ export function nextSteps(a, repo) {
     '   A release can take a few minutes to reach pip\'s index: on "No matching distribution", retry up to 5 times, 30 s apart:',
     `   for i in 1 2 3 4 5; do ~/.cache/dawnfix/venv/bin/pip install --no-cache-dir "dawnfix${a.cloud === 'gcp' ? '[gcp]' : ''}==${VERSION}" && break; sleep 30; done`,
     ...(a.cloud === 'aws' ? [
-      '   Check the role is read-only and scoped as above (your own credentials, with iam:SimulatePrincipalPolicy):',
-      `   curl -fsSLO ${RAW}/infra/aws/verify_readonly.py`,
-      `   ~/.cache/dawnfix/venv/bin/python verify_readonly.py ${a.awsRoleArn || '<RoleArn>'} ${verifyArgs(a)}`,
-      '   Exit 0: go on. Anything else: do not use the role.'] : []),
+      ...verifyLines(a, { raw: RAW })] : []),
     '   ~/.cache/dawnfix/venv/bin/dawnfix tick --config .dawnfix.yml --state "$(mktemp -d)/state.json" --baseline --dry-run',
     `${n++}. Commit both files on a branch, open a pull request and merge it.`,
     `${n++}. gh workflow run dawnfix.yml -f dry_run=true   # in CI, with the read-only ${a.cloud === 'aws' ? 'role' : 'identity'}: prints exactly what would leave your account`,

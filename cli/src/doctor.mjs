@@ -137,7 +137,7 @@ export async function doctor(argv, io) {
         ok(`.dawnfix.yml is valid (${kinds}; autonomy ${config.autonomy || 'diagnose'})`);
         for (const src of config.sources || []) {
           if (src.aws?.alarms && !src.aws.alarm_prefix) {
-            warn(`.dawnfix.yml: alarms: true without alarm_prefix reads every alarm in ALARM in the AWS account (${src.aws.region}); in an account shared with other environments set alarm_prefix`);
+            warn(`.dawnfix.yml: alarms: true without alarm_prefix reads every alarm in ALARM in the AWS account (${src.aws.region}); in an account shared with other environments set alarms: false and deploy the role with ReadAlarms=false (recommended), or set alarm_prefix and the same value as AlarmNamePrefix on the role`);
           }
         }
       }

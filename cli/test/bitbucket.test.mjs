@@ -55,6 +55,11 @@ test('the next steps: UUIDs, cloud trust, Pipelines, environments, secured deplo
   assert.match(o, new RegExp(esc(`curl -fsSLO https://raw.githubusercontent.com/dawnfix/dawnfix/v${VERSION}/infra/aws/dawnfix-read-role-bitbucket.yaml`)));
   assert.match(o, /--parameter-overrides Workspace=acme WorkspaceUuid=<workspace UUID, no braces> \\\n\s+RepositoryUuid='\{<repository UUID>\}' CreateOIDCProvider=true RoleName=dawnfix-read-shop-api LogGroupPrefix='api-prod\*' ReadAlarms=false\n/);
   assert.match(o, /DAWNFIX_AWS_REGION = us-east-1\n/);
+  // the verify command, like the GitHub steps print it (ReadAlarms=false: --no-alarms)
+  assert.match(o, /pip install --no-cache-dir boto3\n/);
+  assert.match(o, /curl -fsSLO https:\/\/raw\.githubusercontent\.com\/dawnfix\/dawnfix\/v[^/]+\/infra\/aws\/verify_readonly\.py\n/);
+  assert.match(o, /~\/\.cache\/dawnfix\/venv\/bin\/python verify_readonly\.py <RoleArn> --region us-east-1 --log-group 'api-prod' --no-alarms\n/);
+  assert.match(o, /and no alarm at all \(ReadAlarms=false\)/);
   assert.match(o, /Enable Pipelines/);
   assert.match(o, /dawnfix-agent\s+type Test\n\s+dawnfix-publish\s+type Staging\n\s+dawnfix-report\s+type Production\n/);
   assert.match(o, /DAWNFIX_AI_API_KEY\s+in dawnfix-agent/);

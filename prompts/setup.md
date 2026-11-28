@@ -50,9 +50,10 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    can be scoped: the log groups with up to four patterns (LogGroupPrefix, and LogGroupPrefix2-4
    when my log groups have no narrow common prefix, e.g. /ecs/qc/* and /aws/lambda/qc-*: never
    widen them to a prefix such as /* that also matches the other environment; init prints the
-   set), alarms to a name prefix (AlarmNamePrefix on the role, --alarm-prefix for init) or no
-   alarms at all (ReadAlarms=false on the role, --no-alarms for init: the role then cannot list
-   any alarm).
+   set), and the alarms: off is the recommended choice (ReadAlarms=false on the role,
+   --no-alarms for init: the role then cannot list any alarm); if I want alarms, a name prefix
+   (alarm_prefix in .dawnfix.yml and the same value as AlarmNamePrefix on the role,
+   --alarm-prefix for init).
    Check for an existing GitHub OIDC provider (aws iam list-open-id-connect-providers) and set
    CreateOIDCProvider=false ExistingOIDCProviderArn=<its ARN> when there is one (init does this
    check too when my AWS credentials are available), else CreateOIDCProvider=true. If I already
@@ -124,8 +125,10 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    login). The read-only role trusts only GitHub Actions, so it cannot be assumed from here; this
    run reads with whatever my profile may read:
    dawnfix tick --config .dawnfix.yml --state "$(mktemp -d)/state.json" --baseline --dry-run
-   Show stdout verbatim as JSON: it is the only thing that would ever be sent, and only with an
-   Enterprise key. Point out it holds enums, counts, fingerprints and route templates only. Show the
+   Show stdout verbatim as JSON: it is the only document that would ever be sent, and only with an
+   Enterprise key. Point out it holds enums, counts, fingerprints and route templates only, and that
+   the repository's name (owner/name) and the run's ID go beside it in request headers, to file it
+   under that repository in the workspace. Show the
    stderr summary line. Exit 1: report the source error codes, help fix credentials, stop here.
 10. On my yes: git switch -c dawnfix/setup, add .dawnfix.yml, the workflow and CODEOWNERS if
    changed, commit, push the branch, gh pr create with a body listing sources, autonomy, variable

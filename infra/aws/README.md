@@ -42,19 +42,22 @@ IAM can narrow and what it cannot:
   `LogGroupPrefix` alone works as before (0.5.1 stacks need no change). With an extra pattern
   set, `LogGroupPrefix` must not stay `*` (the template's `Rules` refuse it). `npx dawnfix init`
   prints one pattern per log group you name (`NAME*`), merging the closest only past four, and
-  says so when it did. Check the result with `verify_readonly.py --log-group <qc group>
+  then names what it merged into which pattern. Check the result with `verify_readonly.py --log-group <qc group>
   --outside-log-group <production group>`: the reads must reach the first and not the second.
-- Alarms: `alarms: true` reads every alarm in ALARM in the account. Set `alarm_prefix` in
-  `.dawnfix.yml` (`init --alarm-prefix`) and the same value as `AlarmNamePrefix` here, which
-  scopes `cloudwatch:DescribeAlarms` to `arn:...:alarm:<prefix>*` (the IAM reference lists the
-  alarm resource for DescribeAlarms; core then calls it with that `AlarmNamePrefix`). Check the
-  role with `verify_readonly.py --alarm-prefix <prefix>` (allowed on alarms named `<prefix>*`,
-  denied on any other), then with the CI dry run: an `AccessDenied` on the AWS source means your
-  account evaluates it differently; then leave `AlarmNamePrefix` empty and keep `alarm_prefix`,
-  or turn alarms off.
-- Alarms off (`alarms: false`, `init --no-alarms`): deploy with `ReadAlarms=false` and the role
-  gets no `cloudwatch:DescribeAlarms` at all (the default, `true`, keeps the grant for stacks of
-  0.5.3 and earlier). Check it with `verify_readonly.py --no-alarms`. `init` passes both.
+- Alarms off (recommended in a shared account): `alarms: false` in `.dawnfix.yml`
+  (`init --no-alarms`) and `ReadAlarms=false` here. The role then gets no
+  `cloudwatch:DescribeAlarms` at all, so it cannot list any alarm (the default, `true`, keeps the
+  grant for stacks of 0.5.3 and earlier). Leave `AlarmNamePrefix` empty: there is nothing to
+  scope. Check it with `verify_readonly.py --no-alarms`. `init --no-alarms` prints both.
+- Alarms on in a shared account: `alarms: true` reads every alarm in ALARM in the account, so
+  set `alarm_prefix` in `.dawnfix.yml` (`init --alarm-prefix`) and the same value as
+  `AlarmNamePrefix` here, which scopes `cloudwatch:DescribeAlarms` to `arn:...:alarm:<prefix>*`
+  (the IAM reference lists the alarm resource for DescribeAlarms; core then calls it with that
+  `AlarmNamePrefix`). Check the role with `verify_readonly.py --alarm-prefix <prefix>` (allowed
+  on alarms named `<prefix>*`, denied on any other), then with the CI dry run. An `AccessDenied`
+  on the AWS source means your account evaluates it differently: turn alarms off as above
+  rather than leave `AlarmNamePrefix` empty (`alarm_prefix` alone filters in core, but the role
+  could still list every alarm). `init --alarm-prefix` prints both.
 - Load balancers (`alb`): `DescribeLoadBalancers`, `DescribeTargetGroups` and `GetMetricData`
   take no resource, so the role can list every load balancer and read any metric in the account.
   Leave `alb` out if that is not acceptable.

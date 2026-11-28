@@ -92,7 +92,8 @@ Hard rules:
    Only with the optional Enterprise key DAWNFIX_ENTERPRISE_KEY (I set it myself; it may already exist
    for the main Dawnfix workflow) does the job send counts per finding kind and inventory flag
    plus a hashed environment-pair id (parity/schema/parity-ingest.schema.json) to dawnfix.dev,
-   printed in the log first.
+   printed in the log first, with the repository's name (owner/name) and the run's ID in request
+   headers.
 7. Show git status; on my yes: branch dawnfix/parity-setup, commit .parity.yml and the
    workflow, push, open a PR. After merge, gh workflow run dawnfix-parity.yml runs it once; the
    job summary is the report.

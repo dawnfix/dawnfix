@@ -60,6 +60,11 @@ test('the next steps: cloud trust, glab secret lines (value from stdin), token, 
   assert.match(o, /--parameter-overrides ProjectPath=acme\/platform\/shop-api Branch=main \\\n\s+CreateOIDCProvider=true RoleName=dawnfix-read-shop-api LogGroupPrefix='api-prod\*' ReadAlarms=false\n/);
   assert.match(o, /glab variable set DAWNFIX_AWS_ROLE_ARN --value "\$\(aws cloudformation describe-stacks --stack-name dawnfix-read-shop-api/);
   assert.match(o, /glab variable set DAWNFIX_AWS_REGION --value us-east-1\n/);
+  // the verify command, like the GitHub steps print it (ReadAlarms=false: --no-alarms)
+  assert.match(o, /pip install --no-cache-dir boto3\n/);
+  assert.match(o, /curl -fsSLO https:\/\/raw\.githubusercontent\.com\/dawnfix\/dawnfix\/v[^/]+\/infra\/aws\/verify_readonly\.py\n/);
+  assert.match(o, /~\/\.cache\/dawnfix\/venv\/bin\/python verify_readonly\.py <RoleArn> --region us-east-1 --log-group 'api-prod' --no-alarms\n/);
+  assert.match(o, /and no alarm at all \(ReadAlarms=false\)/);
   assert.match(o, /printf %s "\$V" \| glab variable set DAWNFIX_AI_API_KEY --masked --protected --scope dawnfix-agent;/);
   assert.match(o, /\| glab variable set DAWNFIX_HOST_TOKEN --masked --protected --scope dawnfix-publish\n/);
   assert.match(o, /printf %s "\$V" \| glab variable set DAWNFIX_ENTERPRISE_KEY --masked --protected --scope dawnfix-report;/);

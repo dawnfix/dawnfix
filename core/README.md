@@ -130,7 +130,9 @@ instead of carrying their own guard copies.
   in the customer's Actions run.
 - Ingest payload, schema `schema/ingest.schema.json`: the only thing meant for
   the hosted service. Enums, counts, fingerprints, route templates, error class
-  and a PR URL slot; no service names, no messages.
+  and a PR URL slot; no service names, no messages. The repository's name
+  (owner/name) and the run's ID travel beside it in the `X-Dawnfix-Repo` and
+  `X-Dawnfix-Run` headers (`dawnfix_core/run/report.py`, the workflows' curl).
 
 ## Layout
 

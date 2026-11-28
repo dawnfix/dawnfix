@@ -101,15 +101,16 @@ Parameters:
     AllowedValues: ["true", "false"]
     Description: >-
       false when alarms are off (alarms: false in .dawnfix.yml, npx dawnfix init --no-alarms): the
-      role then gets no cloudwatch:DescribeAlarms at all. Check it with verify_readonly.py
-      --no-alarms.
+      role then gets no cloudwatch:DescribeAlarms at all. Recommended in an account shared with
+      other environments. Check it with verify_readonly.py --no-alarms.
   AlarmNamePrefix:
     Type: String
     Default: ""
     Description: >-
       Optional. Scopes cloudwatch:DescribeAlarms to alarms whose name starts with this (set the
       same value as alarm_prefix in .dawnfix.yml). Empty: every alarm in the account. Use it
-      when the account also holds other environments.
+      when alarms are on and the account also holds other environments; with alarms off, set
+      ReadAlarms=false instead and leave this empty.
     AllowedPattern: "^[A-Za-z0-9_./#:+=@-]{0,200}$"
 
 Rules:

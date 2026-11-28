@@ -159,7 +159,7 @@ permissions: {}
 # CORE_REF is the fallback: a tag or commit SHA of github.com/dawnfix/dawnfix. When it is set,
 # dawnfix-core is installed from git at that ref and the instructions are loaded from it.
 env:
-  DAWNFIX_VERSION: "0.5.4"
+  DAWNFIX_VERSION: "0.5.5"
   CORE_REF: ${{ inputs.core-ref }}
 
 jobs:
