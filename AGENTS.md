@@ -16,8 +16,8 @@ and the npm CLI in `cli/` (`npx dawnfix init | doctor | flare`). The hosted Ente
 Follow `prompts/setup.md`. In short:
 
 - The short way is `npx dawnfix init` (it previews the files; `--dry-run` writes nothing),
-  then `npx dawnfix doctor`. The caller it writes uses `@v0`; pin `@v0.3.0` or a commit SHA
-  when asked to freeze it.
+  then `npx dawnfix doctor`. The caller it writes is pinned to the release (its commit SHA);
+  use `--ref v0`, a moving tag, only when asked.
 - Say what you will change before you change it, and wait for a yes.
 - Cloud access is read-only. Check an AWS role with `infra/aws/verify_readonly.py`; if it
   fails, stop. Never widen a policy to make it pass.

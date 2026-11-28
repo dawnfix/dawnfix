@@ -37,9 +37,10 @@ on:
 permissions: { contents: write, pull-requests: write, issues: write, id-token: write }
 jobs:
   dawnfix:
-    uses: dawnfix/dawnfix/.github/workflows/dawnfix.yml@v0
+    uses: dawnfix/dawnfix/.github/workflows/dawnfix.yml@<release commit SHA> # vX.Y.Z
     with:
       aws-role-arn: ${{ vars.DAWNFIX_AWS_ROLE_ARN }}
+      aws-region: us-east-1 # STS region; keep it equal to region: in .dawnfix.yml
     secrets:
       DAWNFIX_AI_API_KEY: ${{ secrets.DAWNFIX_AI_API_KEY }} # your AI API key (Claude today)
       DAWNFIX_ENTERPRISE_KEY: ${{ secrets.DAWNFIX_ENTERPRISE_KEY }} # optional
@@ -82,8 +83,12 @@ For draft PRs that trigger your CI, set a GitHub App (`pr-app-id`,
 Each reusable workflow's header shows its caller and lists its inputs and secrets. The
 permissions in your caller are a ceiling: every job asks for less (only the read job gets
 `id-token`, only the publish job can push, on a fresh runner after the agent's job has
-ended, and it only opens draft PRs). `@v0` follows the
-latest 0.x release; pin `@v0.3.0` or a commit SHA to freeze it. Each release installs the
+ended, and it only opens draft PRs). GitHub checks every job's permissions against the
+caller's before the run starts, even the jobs `autonomy: diagnose` skips, so keep all four.
+`npx dawnfix init` pins the main workflow to its own release, as the tag's commit SHA with a
+`# vX.Y.Z` comment (the tag itself when it cannot read the SHA), because that workflow gets
+`id-token` and your AI key. `@v0` follows every 0.x release, a moving tag: use it only on
+purpose (`init --ref v0`). Each release installs the
 same version of the PyPI package `dawnfix` and loads the agent's instructions from
 `prompts/ci/` at its own tag. Fallback, without PyPI: the `core-ref` input (a tag or commit
 SHA of this repo) installs from git at that ref and loads the instructions from it.
@@ -267,6 +272,9 @@ bills go to you, not to us:
   public repos; on private repos they count against your plan's included minutes.
 - **AWS API calls** in your account: the tick reads with `FilterLogEvents` and
   `DescribeAlarms`, and load balancer 5xx with `GetMetricData` ($0.01 per 1,000 metrics).
+  Those are the only calls the read-only role allows (no Logs Insights). In an account shared
+  with other environments: alarms without `alarm_prefix` and the load balancer and metric
+  reads are account-wide ([infra/aws/README.md](infra/aws/README.md)).
   Logbill's Logs Insights queries are billed per GB scanned; it prints the estimate and
   stops at its budget.
 - **AWS Cost Explorer, for Receipt only**: $0.01 per request, one per deploy (two with

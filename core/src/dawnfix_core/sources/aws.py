@@ -112,11 +112,17 @@ class AwsSource:
     def _alarms(self) -> list[Event]:
         cw = self.client("cloudwatch")
         params = {"StateValue": "ALARM", "AlarmTypes": ["MetricAlarm", "CompositeAlarm"]}
+        prefix = getattr(self.conf, "alarm_prefix", None)
+        if prefix:
+            # Narrowed by AWS (and by the role, when its AlarmNamePrefix is set); checked again here.
+            params["AlarmNamePrefix"] = prefix
         out = []
         for _ in range(MAX_PAGES):
             resp = cw.describe_alarms(**params)
             for a in resp.get("MetricAlarms", []) + resp.get("CompositeAlarms", []):
                 name = a.get("AlarmName", "")
+                if prefix and not name.startswith(prefix):
+                    continue
                 out.append(Event(
                     source="aws", source_id=self.id, kind="alarm", service=service_name(name),
                     alarm=name, error_class="Alarm", stem="ALARM",

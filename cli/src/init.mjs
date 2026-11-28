@@ -10,7 +10,9 @@ import { parse as parseYaml } from 'yaml';
 import CONFIG_SCHEMA from '../../core/schema/config.schema.json';
 import { BB_DIAGNOSE_ONLY, BB_FIX_REFUSED, bitbucketNextSteps, FILE as BB_FILE, hasDawnfix as bbHasDawnfix, snippet as bbSnippet, TEMPLATE as BB_TEMPLATE } from './bitbucket.mjs';
 import { gitlabNextSteps, hasDawnfix, includeSnippet, renderGitlabCi } from './gitlab.mjs';
+import { oidcSubject, releaseSha, SUBJECT_PREFIX } from './github.mjs';
 import { detectCommands, detectRepo } from './repo.mjs';
+import { scopeOverrides, sharedAccountNote } from './scope.mjs';
 import { checkTarget, safeWrite, UnsafePath } from './safe-write.mjs';
 import { validate } from './schema.mjs';
 import { MAJOR_REF, RAW, REPO_URL, TAG, VERSION } from './version.mjs';
@@ -40,8 +42,19 @@ Options:
   --cloud aws|gcp            Where the logs are (asked if missing; default aws)
   --aws-region REGION        Region of the log groups (default us-east-1)
   --log-group NAME           CloudWatch log group to watch (repeatable)
-  --alarms / --no-alarms     Also report CloudWatch alarms in ALARM (default: on when no log group)
-  --aws-role-arn ARN         The read-only role, if it exists already (else a repo variable)
+  --alarms / --no-alarms     Also report CloudWatch alarms in ALARM (default: on when there is
+                             no log group and no --alb). Without --alarm-prefix that is EVERY
+                             alarm in the account: in an account shared with other
+                             environments, pass --alarm-prefix or --no-alarms
+  --alarm-prefix PREFIX      Only alarms whose name starts with PREFIX (turns --alarms on)
+  --alb PATTERN              Load balancer 5xx, e.g. "app/my-lb/*" (load balancer and metric
+                             reads cannot be scoped in IAM: account-wide)
+  --aws-role-arn ARN         The read-only role, if it exists already (else a repo variable);
+                             written as role: in .dawnfix.yml and as aws-role-arn in the workflow
+  --subject-prefix PREFIX    GitHub's immutable OIDC subject, repo:OWNER@ID/REPO@ID (init reads
+                             it with gh when it can; it goes into the role's SubjectPrefix)
+  --phi-mode                 phi_mode: true (no log text in issues, PRs or the digest)
+  --fix-prs-per-day N        limits.fix_prs_per_day (default 3)
   --gcp-project ID           GCP project whose Cloud Logging is read
   --gcp-wif-provider NAME    Workload identity provider, if it exists already (else a repo variable)
   --autonomy LEVEL           diagnose | plan | draft-pr (default diagnose: issues only;
@@ -51,13 +64,18 @@ Options:
   --test-command CMD         The one command the fix agent may run (plan, draft-pr)
   --install-command CMD      Installs dependencies before the fix agent runs (plan, draft-pr)
   --schedule CRON            When the read job runs (default "17 * * * *", hourly)
-  --ref REF                  Ref of dawnfix/dawnfix to call (default ${MAJOR_REF}; a tag or commit SHA; GitHub)
+  --ref REF                  Ref of dawnfix/dawnfix to call (GitHub). Default: this release,
+                             ${TAG}, as its commit SHA (read with git ls-remote; the tag when
+                             offline). ${MAJOR_REF} follows every ${MAJOR_REF}.x release, a moving tag: opt in only
   --enterprise               Also send closed-PR events (hosted PR tracking, Enterprise key; GitHub)
   --dir DIR                  The repo (default: the current directory)
   --yes, -y                  Write without asking
   --dry-run                  Show the files and the next steps; write nothing
   --force                    Replace files that exist
   -h, --help                 This help
+
+DAWNFIX_OFFLINE=1 skips the two read-only lookups (git ls-remote of the release tag, gh api
+of the repo's OIDC subject format).
 `;
 
 const OPTIONS = {
@@ -68,6 +86,11 @@ const OPTIONS = {
   alarms: { type: 'boolean' },
   'no-alarms': { type: 'boolean' },
   'aws-role-arn': { type: 'string' },
+  'alarm-prefix': { type: 'string' },
+  alb: { type: 'string' },
+  'subject-prefix': { type: 'string' },
+  'phi-mode': { type: 'boolean' },
+  'fix-prs-per-day': { type: 'string' },
   'gcp-project': { type: 'string' },
   'gcp-wif-provider': { type: 'string' },
   autonomy: { type: 'string' },
@@ -106,9 +129,16 @@ export function renderConfig(a) {
     'sources:',
   ];
   if (a.cloud === 'aws') {
-    lines.push('  - aws:', `      region: ${a.awsRegion}`);
+    lines.push('  - aws:');
+    if (a.awsRoleArn) lines.push(`      role: ${q(a.awsRoleArn)}   # the read-only role (the workflow assumes it)`);
+    lines.push(`      region: ${a.awsRegion}`);
     if (a.logGroups.length) lines.push('      log_groups:', ...a.logGroups.map((g) => `        - ${q(g)}`));
-    if (a.alarms) lines.push('      alarms: true                 # alarms currently in ALARM');
+    if (a.alarms && a.alarmPrefix) {
+      lines.push('      alarms: true                 # alarms currently in ALARM, only these:', `      alarm_prefix: ${q(a.alarmPrefix)}`);
+    } else if (a.alarms) {
+      lines.push('      alarms: true                 # EVERY alarm in ALARM in the account; alarm_prefix narrows it');
+    }
+    if (a.alb) lines.push(`      alb: ${q(a.alb)}             # 5xx of matching load balancers and their target groups`);
   } else {
     lines.push('  - gcp:', `      project: ${a.gcpProject}`, "      filter: 'severity>=ERROR'");
   }
@@ -116,18 +146,31 @@ export function renderConfig(a) {
     lines.push('', '# The one command the fix agent may run (its only shell permission). Plain words only.',
       'test:', `  command: ${q(a.testCommand)}`);
   }
+  lines.push('', 'limits:', `  fix_prs_per_day: ${a.fixPrsPerDay}   # the fix job opens at most this many PRs per UTC day`);
+  lines.push('', '# true: no log text anywhere (issues, PRs, digest); only fingerprints, counts, route templates.',
+    `phi_mode: ${a.phiMode ? 'true' : 'false'}`);
   lines.push('', 'report:', `  issues: ${a.host === 'github' ? 'github' : 'host'}`, '');
   return lines.join('\n');
 }
 
+/** The ref the caller uses and its trailing comment: the release's commit SHA # tag, by default. */
+export function callerRef(a) {
+  if (a.ref) return { ref: a.ref, comment: '' };
+  if (a.releaseSha) return { ref: a.releaseSha, comment: ` # ${TAG}` };
+  return { ref: TAG, comment: '' };
+}
+
 export function renderCaller(a) {
   const withLines = [];
-  if (a.cloud === 'aws') withLines.push(`aws-role-arn: ${a.awsRoleArn || '${{ vars.DAWNFIX_AWS_ROLE_ARN }}'}`);
-  else withLines.push(`gcp-wif-provider: ${a.gcpWifProvider || '${{ vars.DAWNFIX_GCP_WIF_PROVIDER }}'}`);
+  if (a.cloud === 'aws') {
+    withLines.push(`aws-role-arn: ${a.awsRoleArn || '${{ vars.DAWNFIX_AWS_ROLE_ARN }}'}`);
+    withLines.push(`aws-region: ${a.awsRegion} # STS region; keep it equal to region: in .dawnfix.yml`);
+  } else withLines.push(`gcp-wif-provider: ${a.gcpWifProvider || '${{ vars.DAWNFIX_GCP_WIF_PROVIDER }}'}`);
   if (a.installCommand) withLines.push(`install-command: ${q(a.installCommand)}`);
+  const { ref, comment } = callerRef(a);
   return [
     `# Dawnfix (${REPO_URL}), written by \`npx dawnfix init\`. The jobs are in the`,
-    '# reusable workflow below; each asks for less than the permissions granted here.',
+    "# reusable workflow below. Keep all four permissions, even for diagnose: GitHub checks every job's against them.",
     'name: dawnfix',
     'on:',
     `  schedule: [{ cron: ${q(a.schedule)} }] # the \`schedule\` of .dawnfix.yml`,
@@ -136,7 +179,7 @@ export function renderCaller(a) {
     'permissions: { contents: write, pull-requests: write, issues: write, id-token: write }',
     'jobs:',
     '  dawnfix:',
-    `    uses: dawnfix/dawnfix/.github/workflows/dawnfix.yml@${a.ref}`,
+    `    uses: dawnfix/dawnfix/.github/workflows/dawnfix.yml@${ref}${comment}`,
     '    with:',
     ...withLines.map((l) => `      ${l}`),
     '    secrets:',
@@ -151,18 +194,27 @@ export function nextSteps(a, repo) {
   const out = ['Next steps. You run these; dawnfix never asks for or stores a secret.', ''];
   let n = 1;
   if (a.cloud === 'aws') {
+    const subject = a.subjectPrefix ? ` \\\n       SubjectPrefix=${a.subjectPrefix}` : '';
     out.push(`${n++}. The read-only AWS role (CloudFormation; logs and alarms read only, trusts only ${org}/${name} on ${repo.branch}):`,
       `   ${REPO_URL}/blob/${TAG}/infra/aws/dawnfix-read-role.yaml`,
       `   curl -fsSLO ${RAW}/infra/aws/dawnfix-read-role.yaml`,
       '   aws cloudformation deploy --template-file dawnfix-read-role.yaml \\',
-      `     --stack-name dawnfix-read-${name} --capabilities CAPABILITY_NAMED_IAM \\`,
+      `     --stack-name dawnfix-read-${name} --capabilities CAPABILITY_NAMED_IAM --region ${a.awsRegion} \\`,
       `     --parameter-overrides GitHubOrg=${org} GitHubRepo=${name} Branch=${repo.branch} \\`,
-      `       CreateOIDCProvider=true RoleName=dawnfix-read-${name} LogGroupPrefix='*'`,
+      `       CreateOIDCProvider=true RoleName=dawnfix-read-${name} ${scopeOverrides(a)}${subject}`,
       `   (The account has GitHub's OIDC provider already? CreateOIDCProvider=false and`,
       `   ExistingOIDCProviderArn=<its ARN>: ${REPO_URL}/blob/${TAG}/infra/aws/README.md)`);
+    if (a.subjectKind === 'immutable') {
+      out.push(`   This repo uses GitHub's immutable OIDC subject (${a.subjectPrefix}:...), so the trust needs SubjectPrefix.`);
+    } else if (!a.subjectPrefix) {
+      out.push(`   (If gh api repos/${org}/${name}/actions/oidc/customization/sub shows "use_immutable_subject": true,`,
+        '   add SubjectPrefix=<its sub_claim_prefix>, or the role cannot be assumed.)');
+    }
+    out.push(...sharedAccountNote(a));
     if (!a.awsRoleArn) {
       out.push(`   gh variable set DAWNFIX_AWS_ROLE_ARN --body "$(aws cloudformation describe-stacks --stack-name dawnfix-read-${name} \\`,
-        `     --query \"Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue\" --output text)"`);
+        `     --region ${a.awsRegion} --query \"Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue\" --output text)"`,
+        '   and put the same ARN in role: of .dawnfix.yml.');
     }
   } else {
     out.push(`${n++}. Workload Identity Federation (roles/logging.viewer only, trusts only ${org}/${name} on ${repo.branch}):`,
@@ -174,8 +226,12 @@ export function nextSteps(a, repo) {
   out.push(`${n++}. Secrets (gh asks for the value and does not echo it):`,
     '   gh secret set DAWNFIX_AI_API_KEY       # your AI API key (Claude today)',
     '   gh secret set DAWNFIX_ENTERPRISE_KEY   # optional, Enterprise only: turns on hosted reporting',
+    `${n++}. Try it locally first. The role trusts only GitHub Actions, so this dry run uses YOUR OWN`,
+    `   ${a.cloud === 'aws' ? 'AWS credentials (AWS_PROFILE)' : 'Google credentials (gcloud auth application-default login)'}; it writes and sends nothing:`,
+    `   python3 -m venv ~/.cache/dawnfix/venv && ~/.cache/dawnfix/venv/bin/pip install "dawnfix${a.cloud === 'gcp' ? '[gcp]' : ''}==${VERSION}"`,
+    '   ~/.cache/dawnfix/venv/bin/dawnfix tick --config .dawnfix.yml --state "$(mktemp -d)/state.json" --baseline --dry-run',
     `${n++}. Commit both files on a branch, open a pull request and merge it.`,
-    `${n++}. gh workflow run dawnfix.yml -f dry_run=true   # prints exactly what would leave your account`,
+    `${n++}. gh workflow run dawnfix.yml -f dry_run=true   # in CI, with the read-only ${a.cloud === 'aws' ? 'role' : 'identity'}: prints exactly what would leave your account`,
     '   gh workflow run dawnfix.yml -f baseline=true  # records what is already failing, opens nothing',
     `${n++}. npx dawnfix doctor`);
   return out.join('\n') + '\n';
@@ -219,7 +275,10 @@ export async function init(argv, io) {
   };
   try {
     const guess = detectCommands(repo.root);
-    const a = { host, ref: v.ref || MAJOR_REF, enterprise: Boolean(v.enterprise), schedule: v.schedule || '17 * * * *' };
+    const a = { host, ref: v.ref || '', enterprise: Boolean(v.enterprise), schedule: v.schedule || '17 * * * *' };
+    a.phiMode = Boolean(v['phi-mode']);
+    a.fixPrsPerDay = v['fix-prs-per-day'] === undefined ? 3 : Number(v['fix-prs-per-day']);
+    if (!Number.isInteger(a.fixPrsPerDay) || a.fixPrsPerDay < 1) return fail(io, `--fix-prs-per-day must be a whole number of 1 or more, not ${q(v['fix-prs-per-day'])}`);
     a.cloud = v.cloud || (v['gcp-project'] ? 'gcp' : await prompt('Where are the logs: aws or gcp', 'aws'));
     if (!['aws', 'gcp'].includes(a.cloud)) return fail(io, `--cloud must be aws or gcp, not ${q(a.cloud)}`);
     a.logGroups = [];
@@ -227,8 +286,36 @@ export async function init(argv, io) {
       a.awsRegion = v['aws-region'] || (await prompt('AWS region of the log groups', 'us-east-1'));
       a.logGroups = v['log-group'] || (await prompt('CloudWatch log groups to watch, comma separated (blank: alarms only)', ''))
         .split(',').map((s) => s.trim()).filter(Boolean);
-      a.alarms = v['no-alarms'] ? false : v.alarms ?? (a.logGroups.length === 0 ? true : (await prompt('Also report alarms in ALARM (y/n)', 'y')).startsWith('y'));
+      a.alb = v.alb || '';
+      a.alarmPrefix = v['alarm-prefix'] || '';
+      a.alarms = v['no-alarms'] ? false : v.alarms ?? (a.alarmPrefix || (a.logGroups.length === 0 && !a.alb) ? true
+        : (await prompt('Also report alarms in ALARM (y/n)', 'n')).startsWith('y'));
+      if (a.alarms && !a.alarmPrefix && !v['alarm-prefix']) {
+        a.alarmPrefix = await prompt('Only alarms whose name starts with (blank: every alarm in the account)', '');
+      }
+      if (v['no-alarms'] && v['alarm-prefix']) return fail(io, '--alarm-prefix and --no-alarms contradict each other');
+      if (a.alarms && !a.alarmPrefix) {
+        io.stderr('dawnfix init: alarms on without --alarm-prefix reads every alarm in ALARM in the AWS account; '
+          + 'in an account shared with other environments use --alarm-prefix or --no-alarms\n');
+      }
       a.awsRoleArn = v['aws-role-arn'] || (await prompt('Read-only role ARN, if it exists (blank: set it up next)', ''));
+      if (host === 'github') {
+        a.subjectPrefix = v['subject-prefix'] || '';
+        if (a.subjectPrefix && !SUBJECT_PREFIX.test(a.subjectPrefix)) {
+          return fail(io, `--subject-prefix must be repo:OWNER@OWNER_ID/REPO@REPO_ID (the sub_claim_prefix GitHub reports), not ${q(a.subjectPrefix)}`);
+        }
+        if (!a.subjectPrefix) {
+          const s = oidcSubject(repo.slug, { cwd: repo.root, env: io.env });
+          a.subjectKind = s.kind;
+          if (s.kind === 'immutable') a.subjectPrefix = s.prefix;
+          if (s.kind === 'custom') {
+            io.stderr(`dawnfix init: ${repo.slug} customizes its OIDC subject (claims ${s.keys.join(', ')}); the role template trusts `
+              + 'repo:OWNER/REPO:... or the immutable repo:OWNER@ID/REPO@ID:... form only, so write the trust condition by hand\n');
+          }
+        } else a.subjectKind = 'immutable';
+      }
+    } else if (v['alarm-prefix'] || v.alb || v['subject-prefix']) {
+      return fail(io, '--alarm-prefix, --alb and --subject-prefix are for AWS');
     } else {
       a.gcpProject = v['gcp-project'] || (await prompt('GCP project id', ''));
       if (!a.gcpProject) return fail(io, '--gcp-project is required with --cloud gcp');
@@ -248,7 +335,11 @@ export async function init(argv, io) {
     if (a.awsRoleArn && !/^arn:aws[a-z-]*:iam::\d{1,12}:role\/[\w+=,.@/-]+$/.test(a.awsRoleArn)) {
       return fail(io, `--aws-role-arn ${q(a.awsRoleArn)} is not an IAM role ARN`);
     }
-    if (!/^(v\d+(\.\d+){0,2}|[0-9a-f]{40})$/.test(a.ref)) return fail(io, `--ref must be a release tag (v0, v0.3.0) or a commit SHA, not ${q(a.ref)}`);
+    if (a.ref && !/^(v\d+(\.\d+){0,2}|[0-9a-f]{40})$/.test(a.ref)) return fail(io, `--ref must be a release tag (${TAG}, ${MAJOR_REF}) or a commit SHA, not ${q(a.ref)}`);
+    if (a.ref && /^v\d+(\.\d+)?$/.test(a.ref)) {
+      io.stderr(`dawnfix init: --ref ${a.ref} is a moving tag: every new release reaches this workflow (which gets id-token and your AI key) without a change in your repo\n`);
+    }
+    if (host === 'github' && !a.ref) a.releaseSha = releaseSha(io.env);
 
     const config = renderConfig(a);
     const errors = validate(CONFIG_SCHEMA, parseYaml(config));

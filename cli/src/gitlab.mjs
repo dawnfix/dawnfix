@@ -4,6 +4,7 @@
 // the hash always matches the template published at this CLI's tag.
 import { createHash } from 'node:crypto';
 import TEMPLATE_BYTES from '../../templates/gitlab/dawnfix.gitlab-ci.yml';
+import { scopeOverrides } from './scope.mjs';
 import { RAW, REPO_URL, TAG } from './version.mjs';
 
 export const TEMPLATE_PATH = 'templates/gitlab/dawnfix.gitlab-ci.yml';
@@ -61,7 +62,7 @@ export function gitlabNextSteps(a, repo, { wroteCi }) {
       '   aws cloudformation deploy --template-file dawnfix-read-role-gitlab.yaml \\',
       `     --stack-name dawnfix-read-${name} --capabilities CAPABILITY_NAMED_IAM \\`,
       `     --parameter-overrides ProjectPath=${gl.path} Branch=${b} \\`,
-      `       CreateOIDCProvider=true RoleName=dawnfix-read-${name} LogGroupPrefix='*'${selfManaged ? ` GitLabUrl=https://${gl.host}` : ''}`,
+      `       CreateOIDCProvider=true RoleName=dawnfix-read-${name} ${scopeOverrides(a)}${selfManaged ? ` GitLabUrl=https://${gl.host}` : ''}`,
       '   (The account has the GitLab OIDC provider already? CreateOIDCProvider=false and',
       `   ExistingOIDCProviderArn=<its ARN>: ${REPO_URL}/blob/${TAG}/infra/aws/README.md)`);
     if (a.awsRoleArn) out.push(`   glab variable set DAWNFIX_AWS_ROLE_ARN --value "${a.awsRoleArn}"`);

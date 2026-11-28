@@ -144,12 +144,35 @@ def test_missing_required_read_is_refused():
     assert not report.ok
 
 
-def test_missing_optional_read_only_warns():
-    f = FakeIam(denied_reads={"logs:GetQueryResults"})
+# The 0.5.0 template's grants that read past LogGroupPrefix (Logs Insights results of any
+# principal's query in the account). A role that still has them is refused.
+OLD_050_STATEMENTS = [
+    {"Effect": "Allow", "Action": ["logs:FilterLogEvents", "logs:GetLogEvents", "logs:StartQuery"],
+     "Resource": "arn:aws:logs:*:123456789012:log-group:*"},
+    {"Effect": "Allow", "Action": ["logs:Describe*", "logs:StopQuery", "logs:GetQueryResults"], "Resource": "*"},
+]
+
+
+@pytest.mark.parametrize("read", ["logs:GetQueryResults", "logs:DescribeQueries", "logs:StartQuery", "logs:GetLogRecord"])
+def test_logs_insights_reads_are_refused(read):
+    f = FakeIam(allowed={read})
     report = vr.verify(f.client, ROLE)
     f.done()
-    assert report.denied_expected == ["logs:GetQueryResults on *"]
-    assert report.ok
+    assert report.allowed_writes == [f"{read} on *"]
+    assert not report.ok
+
+
+def test_logs_insights_on_a_log_group_is_refused():
+    f = FakeIam(allowed={"logs:StartQuery"}, log_groups=["my-api-prod"])
+    report = vr.verify(f.client, ROLE, ["my-api-prod"])
+    f.done()
+    assert "logs:StartQuery on my-api-prod" in report.allowed_writes
+
+
+def test_the_050_template_policy_fails_the_scan():
+    found = vr.extra_grants([("inline:dawnfix-read-only", {"Statement": OLD_050_STATEMENTS})])
+    assert found == [f"inline:dawnfix-read-only: {a}" for a in
+                     ("logs:StartQuery", "logs:Describe*", "logs:StopQuery", "logs:GetQueryResults")]
 
 
 def test_resource_scoped_write_grant_found_by_policy_scan():
@@ -231,8 +254,13 @@ def test_role_with_path_and_partition():
 
 
 @pytest.mark.parametrize("action,ok", [
-    ("logs:FilterLogEvents", True), ("logs:Describe*", True), ("LOGS:DescribeLogGroups", True),
+    ("logs:FilterLogEvents", True), ("LOGS:DescribeLogGroups", True), ("logs:GetLogEvents", True),
     ("cloudwatch:GetMetricData", True), ("elasticloadbalancing:DescribeTargetHealth", True),
+    # Logs Insights results are not scoped to a log group: refused, and so is any pattern
+    # that covers them.
+    ("logs:Describe*", False), ("logs:Get*", False), ("logs:GetQueryResults", False),
+    ("logs:DescribeQueries", False), ("logs:StartQuery", False), ("logs:StopQuery", False),
+    ("logs:GetLogRecord", False),
     ("logs:*", False), ("logs:D*", False), ("*", False), ("logs:PutLogEvents", False),
     ("cloudwatch:PutMetricAlarm", False), ("s3:GetObject", False), ("elasticloadbalancing:*", False),
 ])

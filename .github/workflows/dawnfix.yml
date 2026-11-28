@@ -18,18 +18,24 @@
 #   permissions: { contents: write, pull-requests: write, issues: write, id-token: write }
 #   jobs:
 #     dawnfix:
-#       uses: dawnfix/dawnfix/.github/workflows/dawnfix.yml@v0
+#       uses: dawnfix/dawnfix/.github/workflows/dawnfix.yml@<commit SHA> # vX.Y.Z (init pins it)
 #       with:
 #         aws-role-arn: arn:aws:iam::123456789012:role/dawnfix-read
+#         aws-region: eu-central-1                    # STS region: the source's region
 #       secrets:
 #         DAWNFIX_AI_API_KEY: ${{ secrets.DAWNFIX_AI_API_KEY }}   # your AI API key (Claude today)
 #         DAWNFIX_ENTERPRISE_KEY: ${{ secrets.DAWNFIX_ENTERPRISE_KEY }}   # optional
 #
 # `permissions` in the caller is the ceiling. Every job below asks for less: only the read job
 # gets id-token (cloud credentials), only the publish job can push (on a fresh runner,
-# after the agent's job ended), and pr-state gets nothing. GitHub refuses to start the run
-# when the caller grants less than a job asks for, so grant all four even with autonomy
-# diagnose.
+# after the agent's job ended), and pr-state gets nothing. GitHub checks every job's
+# permissions against the caller's when it loads the workflow, before any `if:` is evaluated, and
+# refuses to start the run when one asks for more, the fix and publish jobs included even when
+# autonomy diagnose skips them. So the caller grants all four even with autonomy diagnose; a
+# narrower grant only for diagnose would need a separate reusable workflow without those jobs.
+#
+# Pin the caller to a release (its commit SHA, or the tag vX.Y.Z): this workflow gets id-token
+# and the AI key. @v0 is a moving tag that follows every 0.x release; use it only on purpose.
 #
 # The copy-it-yourself form of this file is templates/github/workflows/dawnfix.yml: the same
 # jobs and steps, reading repository variables where this reads inputs.
@@ -149,7 +155,7 @@ permissions: {}
 # CORE_REF is the fallback: a tag or commit SHA of github.com/dawnfix/dawnfix. When it is set,
 # dawnfix-core is installed from git at that ref and the instructions are loaded from it.
 env:
-  DAWNFIX_VERSION: "0.5.0"
+  DAWNFIX_VERSION: "0.5.1"
   CORE_REF: ${{ inputs.core-ref }}
 
 jobs:

@@ -20,7 +20,7 @@ Metadata:
       - Label: { default: "Bitbucket OIDC provider (one per workspace per AWS account)" }
         Parameters: [CreateOIDCProvider, ExistingOIDCProviderArn]
       - Label: { default: "Scope" }
-        Parameters: [RoleName, LogGroupPrefix]
+        Parameters: [RoleName, LogGroupPrefix, AlarmNamePrefix]
 
 Parameters:
   Workspace:
@@ -66,6 +66,14 @@ Parameters:
       The default "*" allows every log group in the account.
     AllowedPattern: "^[A-Za-z0-9_./#-]*\\*$"
     ConstraintDescription: must be a log group name prefix ending in *
+  AlarmNamePrefix:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional. Scopes cloudwatch:DescribeAlarms to alarms whose name starts with this (set the
+      same value as alarm_prefix in .dawnfix.yml). Empty: every alarm in the account. Use it
+      when the account also holds other environments.
+    AllowedPattern: "^[A-Za-z0-9_./#:+=@-]{0,200}$"
 
 Rules:
   ExistingProviderGiven:
@@ -77,6 +85,7 @@ Rules:
 Conditions:
   CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
   AnyEnvironment: !Equals [!Ref EnvironmentUuid, ""]
+  HasAlarmPrefix: !Not [!Equals [!Ref AlarmNamePrefix, ""]]
 
 Resources:
   BitbucketOIDCProvider:
@@ -119,31 +128,30 @@ Resources:
                 Effect: Allow
                 Action:
                   - logs:FilterLogEvents
-                  - logs:GetLogEvents
-                  - logs:StartQuery
                 # Covers both log-group:NAME and log-group:NAME:log-stream:* forms.
                 Resource: !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:${LogGroupPrefix}"
-              - Sid: DescribeAndQueryResults
-                Effect: Allow
-                Action:
-                  - logs:Describe*
-                  - logs:StopQuery
-                  - logs:GetQueryResults
-                Resource: "*"
-              - Sid: AlarmsAndMetrics
+              # Nothing else of logs: no Logs Insights and no logs:Describe*. GetQueryResults
+              # cannot be scoped to a log group, and with DescribeQueries it reads the results
+              # of every principal's queries in the account, past LogGroupPrefix.
+              - Sid: AlarmsInScope
                 Effect: Allow
                 Action:
                   - cloudwatch:DescribeAlarms
+                Resource: !If
+                  - HasAlarmPrefix
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:*:${AWS::AccountId}:alarm:${AlarmNamePrefix}*"
+                  - "*"
+              # GetMetricData and the ELB Describe calls take no resource scoping: account-wide.
+              - Sid: LoadBalancerMetrics
+                Effect: Allow
+                Action:
                   - cloudwatch:GetMetricData
-                  - cloudwatch:GetMetricStatistics
-                  - cloudwatch:ListMetrics
                 Resource: "*"
               - Sid: LoadBalancerHealth
                 Effect: Allow
                 Action:
                   - elasticloadbalancing:DescribeLoadBalancers
                   - elasticloadbalancing:DescribeTargetGroups
-                  - elasticloadbalancing:DescribeTargetHealth
                 Resource: "*"
       Tags:
         - Key: managed-by

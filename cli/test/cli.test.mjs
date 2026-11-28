@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
-import { BIN, CLI_DIR, REPO_ROOT, fakeGh, repo, run } from './helpers.mjs';
+import { BIN, CLI_DIR, REPO_ROOT, fakeGh, fakeGitLsRemote, repo, run } from './helpers.mjs';
 
 const VERSION = JSON.parse(readFileSync(join(CLI_DIR, 'package.json'), 'utf8')).version;
 const SCHEMA = JSON.parse(readFileSync(join(REPO_ROOT, 'core', 'schema', 'config.schema.json'), 'utf8'));
@@ -70,10 +70,15 @@ test('init --yes writes a valid config and a short pinned caller; no secret anyw
   assert.equal(cfg.autonomy, 'draft-pr');
   assert.equal(cfg.test.command, 'go test ./...');
   const text = readFileSync(join(dir, '.github', 'workflows', 'dawnfix.yml'), 'utf8');
-  assert.ok(text.trim().split('\n').length <= 17, `about 15 lines, got:\n${text}`);
+  assert.ok(text.trim().split('\n').length <= 20, `about 15 lines, got:\n${text}`);
   const wf = parse(text);
-  assert.equal(wf.jobs.dawnfix.uses, 'dawnfix/dawnfix/.github/workflows/dawnfix.yml@v0');
+  // Offline (the tests): the exact release tag, never the moving v0.
+  assert.equal(wf.jobs.dawnfix.uses, `dawnfix/dawnfix/.github/workflows/dawnfix.yml@v${VERSION}`);
   assert.equal(wf.jobs.dawnfix.with['aws-role-arn'], 'arn:aws:iam::123456789012:role/dawnfix-read-shop-api');
+  assert.equal(wf.jobs.dawnfix.with['aws-region'], 'us-east-1');
+  assert.equal(cfg.sources[0].aws.role, 'arn:aws:iam::123456789012:role/dawnfix-read-shop-api', 'role: as templates/dawnfix.yml documents');
+  assert.equal(cfg.limits.fix_prs_per_day, 3);
+  assert.equal(cfg.phi_mode, false);
   assert.equal(wf.jobs.dawnfix.with['install-command'], 'go mod download');
   assert.deepEqual(wf.permissions, { contents: 'write', 'pull-requests': 'write', issues: 'write', 'id-token': 'write' });
   assert.deepEqual(Object.keys(wf.jobs.dawnfix.secrets), ['DAWNFIX_AI_API_KEY', 'DAWNFIX_ENTERPRISE_KEY']);
@@ -116,7 +121,7 @@ test('the caller init writes passes actionlint against the reusable workflow', {
   const published = join(REPO_ROOT, '.github', 'workflows', 'dawnfix.yml');
   copyFileSync(existsSync(published) ? published : join(REPO_ROOT, 'public', '.github', 'workflows', 'dawnfix.yml'), join(wfdir, 'reusable-dawnfix.yml'));
   const caller = join(wfdir, 'dawnfix.yml');
-  writeFileSync(caller, readFileSync(caller, 'utf8').replace(/dawnfix\/dawnfix\/\.github\/workflows\/dawnfix\.yml@v0/, './.github/workflows/reusable-dawnfix.yml'));
+  writeFileSync(caller, readFileSync(caller, 'utf8').replace(/dawnfix\/dawnfix\/\.github\/workflows\/dawnfix\.yml@\S+/, './.github/workflows/reusable-dawnfix.yml'));
   const p = spawnSync('actionlint', ['-no-color'], { cwd: dir, encoding: 'utf8' });
   assert.equal(p.status, 0, p.stdout + p.stderr);
 });
@@ -128,7 +133,7 @@ test('doctor: a good setup with gh, Free then Enterprise', () => {
   let r = run(['doctor'], { cwd: dir, path: gh });
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /ok {4}\.dawnfix\.yml is valid/);
-  assert.match(r.out, /calls dawnfix\/dawnfix@v0/);
+  assert.match(r.out, new RegExp(`calls dawnfix/dawnfix@v${VERSION.replace(/\./g, '\\.')} \\(an exact release\\)`));
   assert.match(r.out, /secret DAWNFIX_AI_API_KEY is set/);
   assert.match(r.out, /variable DAWNFIX_AWS_ROLE_ARN is set/);
   assert.match(r.out, /plan: Free & source available/);
@@ -154,7 +159,7 @@ test('doctor: missing names, an unpinned workflow and a bad config fail', () => 
   const dir = repo();
   run(['init', '--yes', '--log-group', 'a'], { cwd: dir });
   const wf = join(dir, '.github/workflows/dawnfix.yml');
-  writeFileSync(wf, readFileSync(wf, 'utf8').replace('@v0', '@main').replace(', id-token: write', ''));
+  writeFileSync(wf, readFileSync(wf, 'utf8').replace(`@v${VERSION}`, '@main').replace(', id-token: write', ''));
   writeFileSync(join(dir, '.dawnfix.yml'), 'version: 1\nautonomy: yolo\nsources: [{aws: {region: us-east-1}}]\n');
   const r = run(['doctor'], { cwd: dir, path: fakeGh({ secrets: [], vars: [] }) });
   assert.equal(r.code, 1);
@@ -181,6 +186,87 @@ test('doctor without gh lists the names to check, and knows the template form', 
   assert.equal(none.code, 1);
   assert.match(none.out, /\.dawnfix\.yml is missing/);
   assert.match(none.out, /no Dawnfix workflow/);
+});
+
+test('init: alb, alarm prefix, phi_mode, fix_prs_per_day and region reach the config, the caller and the role', () => {
+  const dir = repo();
+  const r = run(['init', '--yes', '--aws-region', 'eu-central-1', '--log-group', '/ecs/qc-api', '--log-group', '/ecs/qc-worker',
+    '--alarm-prefix', 'qc-', '--alb', 'app/qc-lb/*', '--phi-mode', '--fix-prs-per-day', '1'], { cwd: dir });
+  assert.equal(r.code, 0, r.err);
+  const cfg = parse(readFileSync(join(dir, '.dawnfix.yml'), 'utf8'));
+  assert.deepEqual(validate(SCHEMA, cfg), []);
+  assert.deepEqual(cfg.sources[0].aws, { region: 'eu-central-1', log_groups: ['/ecs/qc-api', '/ecs/qc-worker'], alarms: true, alarm_prefix: 'qc-', alb: 'app/qc-lb/*' });
+  assert.equal(cfg.phi_mode, true);
+  assert.equal(cfg.limits.fix_prs_per_day, 1);
+  const wf = parse(readFileSync(join(dir, '.github/workflows/dawnfix.yml'), 'utf8'));
+  assert.equal(wf.jobs.dawnfix.with['aws-region'], 'eu-central-1', 'STS in the source region, not us-east-1');
+  // The role: log groups narrowed to their common prefix, alarms to the prefix, in the source region.
+  assert.match(r.out, /--capabilities CAPABILITY_NAMED_IAM --region eu-central-1/);
+  assert.match(r.out, /LogGroupPrefix='\/ecs\/qc-\*' AlarmNamePrefix='qc-'/);
+  assert.match(r.out, /Load balancer and metric reads \(alb\) cannot be scoped in IAM: they are account-wide/);
+  // The local dry run uses the developer's own credentials; the CI dry run the role.
+  assert.match(r.out, /dry run uses YOUR OWN\n {3}AWS credentials/);
+  assert.match(r.out, new RegExp(`pip install "dawnfix==${VERSION.replace(/\./g, '\\.')}"`));
+  assert.match(r.out, /dry_run=true {3}# in CI, with the read-only role/);
+  assert.match(r.out, /put the same ARN in role: of \.dawnfix\.yml/);
+  for (const [args, msg] of [
+    [['--fix-prs-per-day', '0'], /--fix-prs-per-day must be a whole number/],
+    [['--alarm-prefix', 'qc-', '--no-alarms'], /contradict/],
+    [['--alarm-prefix', 'qc-*'], /alarm_prefix/],
+    [['--subject-prefix', 'repo:octo/shop-api'], /--subject-prefix must be/],
+  ]) {
+    const bad = run(['init', '--dry-run', '--log-group', 'a', ...args], { cwd: repo() });
+    assert.equal(bad.code, 2, args.join(' '));
+    assert.match(bad.err, msg);
+  }
+});
+
+test('init: alarms without a prefix are named account-wide', () => {
+  const r = run(['init', '--dry-run'], { cwd: repo() });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /reads every alarm in ALARM in the AWS account/);
+  assert.match(r.out, /alarms: true {17}# EVERY alarm in ALARM in the account/);
+  assert.match(r.out, /but EVERY alarm in the account \(--alarm-prefix or --no-alarms\)/);
+});
+
+test('init online: the release commit SHA with its tag as a comment, and the immutable OIDC subject from gh', () => {
+  const sha = 'a'.repeat(40);
+  const dir = repo({}, 'example-org/my-app');
+  const gh = fakeGh({ oidcSub: { use_immutable_subject: true, sub_claim_prefix: 'repo:example-org@12345678/my-app@987654321' } });
+  const git = fakeGitLsRemote(sha, `v${VERSION}`);
+  const r = run(['init', '--yes', '--log-group', 'qc-api'], { cwd: dir, path: `${git}:${gh}`, online: true });
+  assert.equal(r.code, 0, r.err);
+  const text = readFileSync(join(dir, '.github/workflows/dawnfix.yml'), 'utf8');
+  assert.match(text, new RegExp(`uses: dawnfix/dawnfix/\\.github/workflows/dawnfix\\.yml@${sha} # v${VERSION.replace(/\./g, '\\.')}\n`));
+  assert.match(readFileSync(join(git, 'git.log'), 'utf8'), /ls-remote --tags https:\/\/github\.com\/dawnfix\/dawnfix\.git/);
+  assert.match(r.out, /SubjectPrefix=repo:example-org@12345678\/my-app@987654321\n/);
+  assert.match(r.out, /uses GitHub's immutable OIDC subject/);
+  assert.match(readFileSync(join(gh, 'gh.log'), 'utf8'), /api repos\/example-org\/my-app\/actions\/oidc\/customization\/sub/);
+  // doctor names the subject too, and an exact SHA is pinned.
+  const d = run(['doctor'], { cwd: dir, path: `${git}:${gh}`, online: true });
+  assert.match(d.out, /calls dawnfix\/dawnfix@a{40} \(a commit SHA\)/);
+  assert.match(d.out, /immutable OIDC subject.*SubjectPrefix=repo:example-org@12345678\/my-app@987654321/);
+});
+
+test('init online with the default subject prints no SubjectPrefix; a custom subject is warned about', () => {
+  const git = fakeGitLsRemote('b'.repeat(40), `v${VERSION}`);
+  let r = run(['init', '--dry-run', '--log-group', 'a'], { cwd: repo(), path: `${git}:${fakeGh({ oidcSub: { use_default: true } })}`, online: true });
+  assert.equal(r.code, 0, r.err);
+  assert.doesNotMatch(r.out, /SubjectPrefix=repo/);
+  r = run(['init', '--dry-run', '--log-group', 'a'], { cwd: repo(), path: `${git}:${fakeGh({ oidcSub: { use_default: false, include_claim_keys: ['repo', 'context', 'job_workflow_ref'] } })}`, online: true });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /customizes its OIDC subject \(claims repo, context, job_workflow_ref\)/);
+});
+
+test('init --ref v0 is an opt-in moving tag, and doctor says so', () => {
+  const dir = repo();
+  const r = run(['init', '--yes', '--log-group', 'a', '--ref', 'v0'], { cwd: dir });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /--ref v0 is a moving tag/);
+  assert.match(readFileSync(join(dir, '.github/workflows/dawnfix.yml'), 'utf8'), /dawnfix\.yml@v0\n/);
+  const d = run(['doctor'], { cwd: dir, path: fakeGh({ secrets: ['DAWNFIX_AI_API_KEY'], vars: ['DAWNFIX_AWS_ROLE_ARN'] }) });
+  assert.equal(d.code, 0, d.out);
+  assert.match(d.out, /warn {2}.*calls dawnfix\/dawnfix@v0: a moving tag/);
 });
 
 test('dist/cli.js is what the sources build to', () => {

@@ -31,9 +31,9 @@ test('npm pack: one bundle, the full licence, README; runs from the tarball', ()
   assert.equal(execFileSync(bin, ['--version'], { encoding: 'utf8' }).trim(), manifest.version);
   assert.match(execFileSync(bin, ['--help'], { encoding: 'utf8' }), /npx dawnfix <command>/);
   const dir = repo();
-  const r = spawnSync(bin, ['init', '--dry-run', '--log-group', 'a'], { cwd: dir, encoding: 'utf8' });
+  const r = spawnSync(bin, ['init', '--dry-run', '--log-group', 'a'], { cwd: dir, encoding: 'utf8', env: { ...process.env, DAWNFIX_OFFLINE: '1' } });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /uses: dawnfix\/dawnfix\/\.github\/workflows\/dawnfix\.yml@v0/);
+  assert.match(r.stdout, new RegExp(`uses: dawnfix/dawnfix/\\.github/workflows/dawnfix\\.yml@v${manifest.version.replace(/\./g, '\\.')}\n`));
 });
 
 test('npm publish --dry-run: npm corrects and drops nothing in package.json (a "./" bin path is silently removed)', () => {

@@ -53,7 +53,7 @@ test('the next steps: UUIDs, cloud trust, Pipelines, environments, secured deplo
   assert.match(o, /Repository settings > Pipelines > OpenID Connect/);
   assert.match(o, /GET https:\/\/api\.bitbucket\.org\/2\.0\/repositories\/acme\/shop-api/);
   assert.match(o, new RegExp(esc(`curl -fsSLO https://raw.githubusercontent.com/dawnfix/dawnfix/v${VERSION}/infra/aws/dawnfix-read-role-bitbucket.yaml`)));
-  assert.match(o, /--parameter-overrides Workspace=acme WorkspaceUuid=<workspace UUID, no braces> \\\n\s+RepositoryUuid='\{<repository UUID>\}' CreateOIDCProvider=true RoleName=dawnfix-read-shop-api LogGroupPrefix='\*'\n/);
+  assert.match(o, /--parameter-overrides Workspace=acme WorkspaceUuid=<workspace UUID, no braces> \\\n\s+RepositoryUuid='\{<repository UUID>\}' CreateOIDCProvider=true RoleName=dawnfix-read-shop-api LogGroupPrefix='api-prod\*'\n/);
   assert.match(o, /DAWNFIX_AWS_REGION = us-east-1\n/);
   assert.match(o, /Enable Pipelines/);
   assert.match(o, /dawnfix-agent\s+type Test\n\s+dawnfix-publish\s+type Staging\n\s+dawnfix-report\s+type Production\n/);
