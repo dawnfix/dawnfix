@@ -40,3 +40,16 @@ If `gh api repos/OWNER/REPO/actions/oidc/customization/sub` shows
 `SubjectPrefix=<its sub_claim_prefix>`, or put that prefix in place of `repo:OWNER/REPO` in
 `github-oidc-trust-policy.json`. A subject customized with `include_claim_keys` needs a trust
 condition written by hand.
+
+## Check the role
+
+With admin credentials (not the role's), from the public repo:
+
+```sh
+python infra/aws/verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-parity --profile parity \
+  --expect-sub repo:OWNER/REPO:ref:refs/heads/main
+```
+
+It refuses the role unless it grants exactly `parity-read-only-policy.json` (no value read such
+as `ssm:GetParameter*`, `secretsmanager:GetSecretValue` or `kms:Decrypt`, no write) and trusts
+only GitHub OIDC with that sub (the `SubjectPrefix` form for the immutable subject).

@@ -27,6 +27,13 @@
 # https://github.com/dawnfix/dawnfix refs/tags/vX.Y.Z prints it), or the tag vX.Y.Z.
 # @v0 is a moving tag that follows every 0.x release; use it only on purpose.
 #
+# Each role trusts GitHub OIDC for this repository's default branch,
+# repo:OWNER/REPO:ref:refs/heads/main (or repo:OWNER/REPO:environment:NAME), or, when the
+# repository uses GitHub's immutable OIDC subject ("use_immutable_subject": true in gh api
+# repos/OWNER/REPO/actions/oidc/customization/sub), its sub_claim_prefix in place of
+# repo:OWNER/REPO: repo:OWNER@ORG_ID/REPO@REPO_ID:ref:refs/heads/main (SubjectPrefix of
+# parity/iam/parity-role.yaml). Check each role with infra/aws/verify_readonly.py --profile parity.
+#
 # The copy-it-yourself form is templates/github/workflows/dawnfix-parity.yml: the same job,
 # reading repository variables where this reads inputs.
 #
@@ -97,7 +104,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job installs dawnfix==DAWNFIX_VERSION (core
 # and parity) from PyPI. CORE_REF is the fallback: a tag or commit SHA to install from git.
 env:
-  DAWNFIX_VERSION: "0.5.2"
+  DAWNFIX_VERSION: "0.5.3"
   CORE_REF: ${{ inputs.core-ref }}
 
 jobs:

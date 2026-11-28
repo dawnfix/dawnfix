@@ -5,12 +5,23 @@
         [--log-group /ecs/qc/api ...] [--outside-log-group /ecs/prod/api ...] \
         [--region us-east-1] [--aws-profile admin] [--json]
     python verify_readonly.py arn:aws:iam::123456789012:role/fleet-read --profile fleet
+    python verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-parity --profile parity \
+        [--expect-sub repo:ORG/REPO:ref:refs/heads/main]
+    python verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-receipt --profile receipt \
+        [--expect-sub repo:ORG/REPO:environment:dawnfix-receipt]
 
 `--profile` picks which role is being checked (default `dawnfix`, the error-log read role;
 `fleet`, the agency board's per-client read role, whose required set is exactly what the
-board's collector calls). The caller's AWS credentials profile is `--aws-profile`; an
-older `--profile <aws profile>` that names no role profile is still taken as that, with a
-note on stderr.
+board's collector calls; `parity`, parity/iam/parity-role.yaml, metadata only and never a
+value; `receipt`, receipt/iam/receipt-role.yaml, ce:GetCostAndUsage only). For `parity` and
+`receipt` the role may grant exactly what its template grants, every value-reading action
+(ssm:GetParameter*, secretsmanager:GetSecretValue, kms:Decrypt, lambda:GetFunction*, ...)
+and every write must be denied, the trust must be GitHub OIDC only, and its sub must be the
+template's form: repo:ORG/REPO or the immutable repo:ORG@ID/REPO@ID (SubjectPrefix), then
+:ref:refs/heads/BRANCH or :environment:NAME for parity, :environment:NAME for receipt.
+`--expect-sub` also requires that exact sub. The caller's AWS credentials profile is
+`--aws-profile`; an older `--profile <aws profile>` that names no role profile is still taken
+as that, with a note on stderr.
 
 Run it with the customer's own (admin) credentials, not the role's. Three checks:
 
@@ -117,6 +128,58 @@ FLEET_WRITE_ACTIONS = WRITE_ACTIONS + (
 FLEET_READ_ONLY_PATTERNS = tuple(a.lower() for a in FLEET_REQUIRED_ACTIONS)
 
 
+# Reads of values (not metadata), refused by the parity and receipt profiles on top of
+# WRITE_ACTIONS. Lambda's GetFunction* return the function's environment variables.
+VALUE_READS = (
+    "ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory",
+    "secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue",
+    "kms:Decrypt", "kms:GenerateDataKey",
+    "lambda:GetFunction", "lambda:GetFunctionConfiguration",
+    "ecs:ExecuteCommand", "ssm:StartSession", "ssm:SendCommand",
+    "dynamodb:GetItem", "dynamodb:Scan", "rds-data:ExecuteStatement",
+)
+
+# parity/iam/parity-role.yaml (= parity-read-only-policy.json): metadata only. CloudTrail
+# LookupEvents is the template's opt-in statement: allowed, reported (not fatal) if denied.
+PARITY_REQUIRED_ACTIONS = (
+    "ssm:DescribeParameters",
+    "secretsmanager:ListSecrets",
+    "secretsmanager:DescribeSecret",
+    "ecs:ListServices",
+    "ecs:DescribeServices",
+    "ecs:DescribeTaskDefinition",
+    "lambda:ListFunctions",
+    "sts:GetCallerIdentity",
+)
+PARITY_EXPECTED_ACTIONS = ("cloudtrail:LookupEvents",)
+PARITY_WRITE_ACTIONS = tuple(dict.fromkeys(WRITE_ACTIONS + VALUE_READS + (
+    "ssm:PutParameter", "ssm:DeleteParameter", "ssm:LabelParameterVersion",
+    "secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:DeleteSecret",
+    "secretsmanager:RestoreSecret", "secretsmanager:PutResourcePolicy",
+    "ecs:RegisterTaskDefinition", "ecs:DeregisterTaskDefinition", "ecs:CreateService", "ecs:DeleteService",
+    "lambda:UpdateFunctionConfiguration", "lambda:CreateFunction", "lambda:DeleteFunction",
+    "lambda:AddPermission",
+    "cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail",
+    "ce:GetCostAndUsage",
+)))
+
+# receipt/iam/receipt-role.yaml (= receipt-ce-read-policy.json): ce:GetCostAndUsage only.
+RECEIPT_REQUIRED_ACTIONS = ("ce:GetCostAndUsage",)
+RECEIPT_WRITE_ACTIONS = tuple(dict.fromkeys(WRITE_ACTIONS + VALUE_READS + (
+    "ce:CreateAnomalyMonitor", "ce:DeleteAnomalyMonitor", "ce:CreateCostCategoryDefinition",
+    "ce:UpdateCostAllocationTagsStatus", "ce:CreateAnomalySubscription",
+    "ce:GetCostAndUsageWithResources",
+    "ssm:DescribeParameters", "secretsmanager:ListSecrets", "lambda:ListFunctions",
+    "cloudwatch:GetMetricData", "logs:FilterLogEvents",
+)))
+
+# The sub GitHub OIDC must carry: repo:ORG/REPO or the immutable repo:ORG@ID/REPO@ID, then
+# the branch or environment form the template writes. No wildcard anywhere.
+_SUBJECT = r"repo:[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:@[0-9]{1,20})?/[A-Za-z0-9_.-]{1,100}(?:@[0-9]{1,20})?"
+PARITY_SUB = re.compile(rf"^{_SUBJECT}:(?:ref:refs/heads/[A-Za-z0-9_./-]{{1,255}}|environment:[A-Za-z0-9_. -]{{1,255}})$")
+RECEIPT_SUB = re.compile(rf"^{_SUBJECT}:environment:[A-Za-z0-9_. -]{{1,255}}$")
+
+
 @dataclass(frozen=True)
 class RoleProfile:
     name: str
@@ -127,6 +190,9 @@ class RoleProfile:
     log_group_scoped: frozenset[str]
     # Cross-account trust (an AWS principal) must carry an sts:ExternalId condition.
     external_id_required: bool = False
+    # When set: the trust is GitHub OIDC only, and every sub value must match this exactly.
+    oidc_sub: re.Pattern | None = None
+    oidc_sub_form: str = ""
 
 
 ROLE_PROFILES: dict[str, RoleProfile] = {
@@ -134,6 +200,14 @@ ROLE_PROFILES: dict[str, RoleProfile] = {
                              READ_ONLY_PATTERNS, frozenset(LOG_GROUP_SCOPED)),
     "fleet": RoleProfile("fleet", FLEET_REQUIRED_ACTIONS, (), FLEET_WRITE_ACTIONS, FLEET_READ_ONLY_PATTERNS,
                          frozenset(), external_id_required=True),
+    "parity": RoleProfile("parity", PARITY_REQUIRED_ACTIONS, PARITY_EXPECTED_ACTIONS, PARITY_WRITE_ACTIONS,
+                          tuple(a.lower() for a in PARITY_REQUIRED_ACTIONS + PARITY_EXPECTED_ACTIONS), frozenset(),
+                          oidc_sub=PARITY_SUB,
+                          oidc_sub_form="repo:ORG/REPO (or repo:ORG@ID/REPO@ID):ref:refs/heads/BRANCH or :environment:NAME"),
+    "receipt": RoleProfile("receipt", RECEIPT_REQUIRED_ACTIONS, (), RECEIPT_WRITE_ACTIONS,
+                           tuple(a.lower() for a in RECEIPT_REQUIRED_ACTIONS), frozenset(),
+                           oidc_sub=RECEIPT_SUB,
+                           oidc_sub_form="repo:ORG/REPO (or repo:ORG@ID/REPO@ID):environment:NAME"),
 }
 DEFAULT_PROFILE = ROLE_PROFILES["dawnfix"]
 
@@ -256,8 +330,12 @@ def extra_grants(docs: list[tuple[str, dict]], allowed_patterns=READ_ONLY_PATTER
     return found
 
 
-def trust_problems(trust: dict, external_id_required: bool = False) -> list[str]:
+def trust_problems(trust: dict, external_id_required: bool = False, oidc_sub: re.Pattern | None = None,
+                   oidc_sub_form: str = "", expect_sub: str | None = None) -> list[str]:
+    """With oidc_sub: the role must trust GitHub OIDC only, with StringEquals subs that match
+    it (and equal expect_sub when given)."""
     problems = []
+    oidc_statements = 0
     for st in _as_list(trust.get("Statement")):
         if st.get("Effect") != "Allow":
             continue
@@ -265,6 +343,13 @@ def trust_problems(trust: dict, external_id_required: bool = False) -> list[str]
         if principal == "*" or (isinstance(principal, dict) and "*" in _as_list(principal.get("AWS"))):
             problems.append("trust policy allows any principal")
             continue
+        if oidc_sub is not None:
+            feds = _as_list(principal.get("Federated")) if isinstance(principal, dict) else []
+            others = [k for k in principal if k != "Federated"] if isinstance(principal, dict) else [principal]
+            if others or not feds or any(not str(f).endswith(f"oidc-provider/{GITHUB_OIDC}") for f in feds):
+                problems.append("trust policy allows a principal other than GitHub OIDC: "
+                                + json.dumps(principal, sort_keys=True))
+                continue
         if external_id_required and isinstance(principal, dict) and principal.get("AWS"):
             cond = st.get("Condition") or {}
             ids = [v for op, kv in cond.items() if op in ("StringEquals", "StringLike") for k, v in kv.items()
@@ -279,6 +364,7 @@ def trust_problems(trust: dict, external_id_required: bool = False) -> list[str]
         for op, kv in cond.items():
             for k, v in kv.items():
                 keys.setdefault(k, []).append((op, _as_list(v)))
+        oidc_statements += 1
         if f"{GITHUB_OIDC}:aud" not in keys:
             problems.append("GitHub OIDC trust without an aud condition")
         subs = keys.get(f"{GITHUB_OIDC}:sub")
@@ -290,11 +376,17 @@ def trust_problems(trust: dict, external_id_required: bool = False) -> list[str]
                 m = re.match(r"^repo:([^/:]+)/([^:]+):", str(v))
                 if not m or "*" in m.group(1) or "*" in m.group(2):
                     problems.append(f"sub condition {v!r} ({op}) is not pinned to one repository")
+                elif oidc_sub is not None and (op != "StringEquals" or not oidc_sub.match(str(v))):
+                    problems.append(f"sub condition {v!r} ({op}) is not the template's exact form, {oidc_sub_form}")
+                elif expect_sub is not None and str(v) != expect_sub:
+                    problems.append(f"sub condition {v!r} is not the expected {expect_sub!r}")
+    if oidc_sub is not None and not oidc_statements:
+        problems.append("trust policy does not trust GitHub OIDC")
     return problems
 
 
 def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
-           profile: RoleProfile = DEFAULT_PROFILE, outside_log_groups=()) -> Report:
+           profile: RoleProfile = DEFAULT_PROFILE, outside_log_groups=(), expect_sub: str | None = None) -> Report:
     partition, account, role_name = parse_role_arn(role_arn)
     report = Report(role_arn)
 
@@ -336,7 +428,8 @@ def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
     report.extra_grants = extra_grants(policy_documents(iam, role_name), profile.read_only_patterns)
     role = iam.get_role(RoleName=role_name)["Role"]
     report.trust_problems = trust_problems(_doc(role.get("AssumeRolePolicyDocument") or {}),
-                                           profile.external_id_required)
+                                           profile.external_id_required, profile.oidc_sub, profile.oidc_sub_form,
+                                           expect_sub)
     return report
 
 
@@ -365,8 +458,12 @@ def main(argv=None, iam=None) -> int:
                    help="log group the role must NOT read, e.g. production's in an account shared with QC (repeat)")
     p.add_argument("--region", default="us-east-1", help="region of the log groups (default us-east-1)")
     p.add_argument("--profile", default="dawnfix", metavar="{" + ",".join(ROLE_PROFILES) + "}",
-                   help="which role this is: dawnfix (error-log read role, default) or fleet "
-                        "(the agency board's per-client read role)")
+                   help="which role this is: dawnfix (error-log read role, default), fleet "
+                        "(the agency board's per-client read role), parity (parity/iam/parity-role.yaml) "
+                        "or receipt (receipt/iam/receipt-role.yaml)")
+    p.add_argument("--expect-sub", metavar="SUB",
+                   help="the exact GitHub OIDC sub the trust must allow, e.g. "
+                        "repo:ORG/REPO:environment:dawnfix-receipt (or repo:ORG@ID/REPO@ID:...)")
     p.add_argument("--aws-profile", help="AWS profile for the caller (not the role)")
     p.add_argument("--json", action="store_true", help="print the report as JSON")
     args = p.parse_args(argv)
@@ -383,7 +480,7 @@ def main(argv=None, iam=None) -> int:
             import boto3
             iam = boto3.session.Session(profile_name=aws_profile).client("iam")
         report = verify(iam, args.role_arn, args.log_group, args.region, ROLE_PROFILES[args.profile],
-                        args.outside_log_group)
+                        args.outside_log_group, args.expect_sub)
     except UsageError as e:
         print(f"verify_readonly: {e}", file=sys.stderr)
         return 2

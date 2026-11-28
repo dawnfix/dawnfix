@@ -5,7 +5,9 @@
 # Agency fleet collector — goes in the AGENCY's own repo as .github/workflows/fleet-collect.yml,
 # next to fleet.yml. One job per client (matrix), hourly, read-only.
 #
-# Each job: GitHub OIDC -> the agency hub role (infra/aws/fleet-agency-hub-role.yaml) ->
+# Each job: GitHub OIDC -> the agency hub role (infra/aws/fleet-agency-hub-role.yaml, trusting
+# repo:ORG/REPO:ref:refs/heads/BRANCH, or with SubjectPrefix GitHub's immutable subject
+# repo:ORG@ORG_ID/REPO@REPO_ID:ref:refs/heads/BRANCH) ->
 # `fleet collect` assumes each of the client's read roles with that client's External ID ->
 # summary.json (numbers and enums only, schema/fleet-summary.schema.json) -> POST to the board.
 #

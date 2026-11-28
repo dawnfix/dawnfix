@@ -30,7 +30,7 @@ def fleet(**kw):
 
 
 def test_profiles_and_the_fleet_required_set():
-    assert set(vr.ROLE_PROFILES) == {"dawnfix", "fleet"}
+    assert set(vr.ROLE_PROFILES) == {"dawnfix", "fleet", "parity", "receipt"}
     assert vr.ROLE_PROFILES["dawnfix"].required == vr.REQUIRED_READ_ACTIONS
     assert set(FLEET.required) == {"cloudwatch:DescribeAlarms", "acm:ListCertificates", "acm:DescribeCertificate",
                                    "ce:GetCostAndUsage"}

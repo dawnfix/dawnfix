@@ -27,8 +27,10 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    names (the dawnfix.dev prompt says "for release X.Y.Z"); with none named, it is the latest on
    PyPI. Install the Python CLI of that release:
    python3 -m venv "$HOME/.cache/dawnfix/venv" and "$HOME/.cache/dawnfix/venv/bin/pip" install --no-cache-dir "dawnfix==VERSION"
-   (--no-cache-dir: pip's cached index may not list a release published minutes ago; still "No
-   matching distribution"? Wait a minute and run it again. pip install --no-cache-dir
+   (--no-cache-dir: pip's cached index may not list a new release. A release can take a few
+   minutes to reach pip's index: on "No matching distribution", retry up to 5 times, 30 s apart:
+   for i in 1 2 3 4 5; do "$HOME/.cache/dawnfix/venv/bin/pip" install --no-cache-dir "dawnfix==VERSION" && break; sleep 30; done
+   Still missing after that: stop and tell me. pip install --no-cache-dir
    "dawnfix[gcp]==VERSION" if GCP is involved; without a VERSION, pip install dawnfix
    and take VERSION from `dawnfix --version`: the last word it prints, which may follow a name such
    as dawnfix-core). Call the binary `dawnfix`. Fetch the repo at that release for the infra files:

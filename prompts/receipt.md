@@ -60,6 +60,14 @@ B. In CI (on my yes, through a PR, never on the default branch):
    replaced by the sub_claim_prefix for the immutable subject) as trust. Either way it trusts
    only the GitHub environment dawnfix-receipt. Show the commands; I run them with an admin profile. Create the environment
    dawnfix-receipt in the repo (gh api -X PUT repos/<repo>/environments/dawnfix-receipt) on my yes.
+   Then check the role, with my admin profile (not the role):
+   curl -fsSLO https://raw.githubusercontent.com/dawnfix/dawnfix/REF/infra/aws/verify_readonly.py
+   "$HOME/.cache/dawnfix-receipt/bin/python" verify_readonly.py <RoleArn> --profile receipt \
+     --expect-sub repo:OWNER/REPO:environment:dawnfix-receipt [--aws-profile <admin profile>]
+   (the sub_claim_prefix in place of repo:OWNER/REPO for the immutable subject). It must print
+   "read-only, OK": ce:GetCostAndUsage and nothing else, no value read or write, and a trust of
+   only that sub. If it says REFUSED or exits 2, stop and show me its report. Never widen the
+   policy or loosen the trust to make it pass.
 3. Inputs under `with:`: role-arn (not secret), and optionally environment (default
    production), window (default 3d), tag-key. No key is needed. Optional: the Enterprise key DAWNFIX_ENTERPRISE_KEY,
    which I set myself with gh secret set; only then does a counts-only summary go to dawnfix.dev.

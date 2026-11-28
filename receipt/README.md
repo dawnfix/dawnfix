@@ -80,8 +80,12 @@ repos/OWNER/REPO/actions/oidc/customization/sub` shows `"use_immutable_subject":
 `iam/receipt-ce-read-policy.json`: `ce:GetCostAndUsage` only (the guard in
 `src/dawnfix_receipt/guard.py`, on dawnfix-core's `make_client`, refuses every other call
 and service; a test keeps the two equal). `iam/github-oidc-trust-policy.json` trusts
-`repo:OWNER/REPO:environment:dawnfix-receipt`: the workflow's job runs in that GitHub
-environment. Restrict the environment's deployment branches to the default branch if your
+`repo:OWNER/REPO:environment:dawnfix-receipt` (on the immutable subject,
+`repo:OWNER@ID/REPO@ID:environment:dawnfix-receipt`): the workflow's job runs in that GitHub
+environment. Check the deployed role with admin credentials: `python
+infra/aws/verify_readonly.py <RoleArn> --profile receipt --expect-sub
+repo:OWNER/REPO:environment:dawnfix-receipt` refuses anything beyond `ce:GetCostAndUsage`, any
+value read or write, and any other trust. Restrict the environment's deployment branches to the default branch if your
 deployer creates deployments from branch refs. Using an environment records a deployment to
 `dawnfix-receipt`; the workflow ignores every environment but production, so it does not loop.
 

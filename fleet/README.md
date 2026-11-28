@@ -161,6 +161,9 @@ is gone. Sources: `worker/src/fleet/` (`routes`, `ingest`, `validate`, `data`, `
   `cloudwatch:DescribeAlarms`, `acm:ListCertificates`, `acm:DescribeCertificate` (this
   account's certificates only), and `ce:GetCostAndUsage` behind `AllowCostExplorer`. A test
   checks the policy grants exactly the collector's allowlist.
+- Both take `SubjectPrefix` for a repository on GitHub's immutable OIDC subject (`gh api
+  repos/ORG/REPO/actions/oidc/customization/sub` shows `"use_immutable_subject": true`): its
+  `sub_claim_prefix`, `repo:ORG@ORG_ID/REPO@REPO_ID`, replaces `repo:ORG/REPO` in the trust.
 - `fleet-agency-hub-role.yaml`, in the agency's account: GitHub OIDC for one repo/branch;
   may only `sts:AssumeRole` on `arn:aws:iam::*:role/<ClientRoleName>`.
 

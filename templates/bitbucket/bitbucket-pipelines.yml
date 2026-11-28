@@ -54,7 +54,7 @@ definitions:
         caches: [dawnfix-state]
         script:
           - &dawnfix-install |
-            export DAWNFIX_VERSION="0.5.2"
+            export DAWNFIX_VERSION="0.5.3"
             [ -z "$DAWNFIX_GCP_WIF_PROVIDER" ] || DAWNFIX_PIP_EXTRA="[gcp]"
             # DAWNFIX_PIP_SPEC (optional): another pip spec, read from this step's checkout (e.g. a test wheel).
             python3 -m venv /opt/dawnfix
