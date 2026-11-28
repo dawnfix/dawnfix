@@ -50,7 +50,7 @@ Hard rules:
 5. Explain: no key is needed to run it. Only with the optional Enterprise key DAWNFIX_ENTERPRISE_KEY
    (I set it myself) does the job send counts per check and severity, the number of accounts and
    a hashed id per account (flare/schema/flare-ingest.schema.json) to dawnfix.dev, printed in the
-   log first. The secret-name baseline (names, never values) stays in the repo's Actions cache.
+   log first, with the repository's name (owner/name) and the run's ID in request headers. The secret-name baseline (names, never values) stays in the repo's Actions cache.
 6. Show git status; on my yes: branch dawnfix/flare-setup, commit the workflow (and
    flare.config.json), push, open a PR. After merge, gh workflow run dawnfix-flare.yml runs it
    once; the job summary is the report and the first run is the baseline.

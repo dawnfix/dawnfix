@@ -252,7 +252,7 @@ test('init: the role\'s alarm scope and the verify command agree (AlarmNamePrefi
 test('the role\'s log group patterns: one per log group, never widened to "/*" for two families', () => {
   // A QC environment in an account shared with production: ECS and Lambda log groups.
   assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/ecs/qc/worker', '/aws/lambda/qc-billing']),
-    { patterns: ['/ecs/qc/api*', '/ecs/qc/worker*', '/aws/lambda/qc-billing*'], merged: false });
+    { patterns: ['/ecs/qc/api*', '/ecs/qc/worker*', '/aws/lambda/qc-billing*'], merged: false, merges: [] });
   // in the configured order, not sorted: LogGroupPrefix is the first log group given
   assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/aws/lambda/qc-billing']).patterns, ['/ecs/qc/api*', '/aws/lambda/qc-billing*']);
   assert.deepEqual(logGroupPatterns(['/aws/lambda/qc-billing', '/ecs/qc/api']).patterns, ['/aws/lambda/qc-billing*', '/ecs/qc/api*']);
@@ -270,7 +270,35 @@ test('the role\'s log group patterns: one per log group, never widened to "/*" f
   assert.match(r.out, /RoleName=dawnfix-read-shop-api LogGroupPrefix='\/ecs\/qc\/api\*' LogGroupPrefix2='\/ecs\/qc\/worker\*' LogGroupPrefix3='\/aws\/lambda\/qc-billing\*' ReadAlarms=false\n/);
   assert.doesNotMatch(r.out, /LogGroupPrefix='\/\*'/);
   const six = run(['init', '--dry-run', '--no-alarms', ...['a1', 'a2', 'b1', 'b2', 'c1', 'd1'].flatMap((g) => ['--log-group', `/x/${g}`])], { cwd: repo() });
-  assert.match(six.out, /More than 4 log group families: the closest were merged/);
+  assert.match(six.out, /6 log groups, and the role takes at most 4 patterns, so some were merged:\n\s+\/x\/a1, \/x\/a2 -> \/x\/a\*\n\s+\/x\/b1, \/x\/b2 -> \/x\/b\*\n/);
+  assert.doesNotMatch(six.out, /families/);
+});
+
+test('the merge note: only when log groups were merged, naming them; two families are not a merge', () => {
+  // Nine log groups in two families, given as the families' patterns plus groups they cover: no merge.
+  const fams = ['/ecs/qc/*', '/ecs/qc/api', '/ecs/qc/worker', '/ecs/qc/web', '/ecs/qc/cron',
+    '/aws/lambda/qc-*', '/aws/lambda/qc-billing', '/aws/lambda/qc-mail', '/aws/lambda/qc-auth'];
+  assert.deepEqual(logGroupPatterns(fams), { patterns: ['/ecs/qc/*', '/aws/lambda/qc-*'], merged: false, merges: [] });
+  let r = run(['init', '--dry-run', '--no-alarms', ...fams.flatMap((g) => ['--log-group', g])], { cwd: repo() });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Log groups the role may read: \/ecs\/qc\/\*, \/aws\/lambda\/qc-\*\./);
+  assert.doesNotMatch(r.out, /merged|families/);
+  // Nine log groups named one by one, in the same two families: past four patterns they are merged, and each merge is named.
+  const named = ['/ecs/qc/api', '/ecs/qc/worker', '/ecs/qc/web', '/ecs/qc/cron', '/ecs/qc/admin',
+    '/aws/lambda/qc-billing', '/aws/lambda/qc-mail', '/aws/lambda/qc-auth', '/aws/lambda/qc-sync'];
+  const m = logGroupPatterns(named);
+  assert.equal(m.merged, true);
+  assert.ok(m.patterns.length <= 4);
+  assert.deepEqual(m.merges.find((x) => x.pattern === '/aws/lambda/qc-*').from,
+    ['/aws/lambda/qc-billing', '/aws/lambda/qc-mail', '/aws/lambda/qc-auth', '/aws/lambda/qc-sync']);
+  for (const x of m.merges) assert.ok(x.from.length > 1 && x.from.every((g) => g.startsWith(x.pattern.slice(0, -1))));
+  r = run(['init', '--dry-run', '--no-alarms', ...named.flatMap((g) => ['--log-group', g])], { cwd: repo() });
+  assert.match(r.out, /9 log groups, and the role takes at most 4 patterns, so some were merged:/);
+  assert.match(r.out, /\/aws\/lambda\/qc-billing, \/aws\/lambda\/qc-mail, \/aws\/lambda\/qc-auth, \/aws\/lambda\/qc-sync -> \/aws\/lambda\/qc-\*\n/);
+  assert.doesNotMatch(r.out, /families/);
+  // Four or fewer: never.
+  r = run(['init', '--dry-run', '--no-alarms', ...named.slice(0, 4).flatMap((g) => ['--log-group', g])], { cwd: repo() });
+  assert.doesNotMatch(r.out, /merged/);
 });
 
 test('init --node-version: the caller passes node-version to the fix job', () => {

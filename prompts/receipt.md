@@ -70,7 +70,8 @@ B. In CI (on my yes, through a PR, never on the default branch):
    policy or loosen the trust to make it pass.
 3. Inputs under `with:`: role-arn (not secret), and optionally environment (default
    production), window (default 3d), tag-key. No key is needed. Optional: the Enterprise key DAWNFIX_ENTERPRISE_KEY,
-   which I set myself with gh secret set; only then does a counts-only summary go to dawnfix.dev.
+   which I set myself with gh secret set; only then does a counts-only summary go to dawnfix.dev, with the repository's name (owner/name)
+   and the run's ID in request headers.
 4. Warn: on a public repo the comment and job summary are public; use it on private repos.
 5. On my yes: branch dawnfix/receipt-setup, commit the workflow, push, open a PR.
 ````

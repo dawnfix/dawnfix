@@ -276,8 +276,10 @@ bills go to you, not to us:
 - **AWS API calls** in your account: the tick reads with `FilterLogEvents` and
   `DescribeAlarms`, and load balancer 5xx with `GetMetricData` ($0.01 per 1,000 metrics).
   Those are the only calls the read-only role allows (no Logs Insights). In an account shared
-  with other environments: alarms without `alarm_prefix` and the load balancer and metric
-  reads are account-wide ([infra/aws/README.md](infra/aws/README.md)).
+  with other environments, turn alarms off (`init --no-alarms`, `ReadAlarms=false` on the role:
+  it cannot list any alarm; recommended) or keep them to a name prefix (`alarm_prefix` in
+  `.dawnfix.yml` and the same value as `AlarmNamePrefix` on the role); the load balancer and
+  metric reads are account-wide ([infra/aws/README.md](infra/aws/README.md)).
   Logbill's Logs Insights queries are billed per GB scanned; it prints the estimate and
   stops at its budget.
 - **AWS Cost Explorer, for Receipt only**: $0.01 per request, one per deploy (two with
@@ -330,8 +332,10 @@ Everything above runs in your own accounts with no key. Our hosted part adds a s
 digest and alert emails, the Fleet board, and support.
 Dawnfix Enterprise is sold by contact: [dawnfix@sivakoza.ai](mailto:dawnfix@sivakoza.ai). It is a monthly
 subscription, priced per organization (https://dawnfix.dev/pricing). With an Enterprise key
-in the `DAWNFIX_ENTERPRISE_KEY` secret, the workflows also send counts (never log text, names or
-values) to the hosted service. Field by field: `core/schema/ingest.schema.json` and
+in the `DAWNFIX_ENTERPRISE_KEY` secret, the workflows also send counts (never log text, service
+names, account or project ids, or values) to the hosted service, and with them the repository's
+name (owner/name) and the CI run's ID, in request headers (`X-Dawnfix-Repo`, `X-Dawnfix-Run`), to
+file the report under that repository in your workspace and link back to the run. Field by field: `core/schema/ingest.schema.json` and
 https://dawnfix.dev/security. Without the key, each of those steps prints one line, such as
 "Hosted reporting (status page and digest) needs an Enterprise key.", sends nothing, and the
 run goes on.

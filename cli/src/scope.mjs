@@ -26,15 +26,17 @@ function dedupe(stems) {
  * is its own pattern (NAME*: the group and its streams), so /ecs/qc/api and
  * /aws/lambda/qc-billing stay two patterns instead of widening to "/*" (which, in an account
  * shared with production, reads production too). Only past four patterns are the closest two
- * merged into their common prefix, and `merged` says so. The patterns keep the order of the
- * configured log groups (LogGroupPrefix is the first). No log groups, or a name the template
- * cannot take: ["*"].
+ * merged into their common prefix; `merges` lists each pattern that replaced two or more of the
+ * given log groups ({ pattern, from: [log groups] }), and `merged` is true only when there is one.
+ * A log group another given pattern already covers is dropped, which is not a merge. The patterns
+ * keep the order of the configured log groups (LogGroupPrefix is the first). No log groups, or a
+ * name the template cannot take: ["*"].
  */
 export function logGroupPatterns(logGroups = []) {
   const stems = logGroups.map((g) => String(g).replace(/\*$/, ''));
-  if (!stems.length || stems.some((s) => !LOG_GROUP_PREFIX.test(`${s}*`))) return { patterns: ['*'], merged: false };
-  let set = dedupe(stems);
-  let merged = false;
+  if (!stems.length || stems.some((s) => !LOG_GROUP_PREFIX.test(`${s}*`))) return { patterns: ['*'], merged: false, merges: [] };
+  const given = dedupe(stems);
+  let set = given;
   while (set.length > PREFIX_PARAMS.length) {
     let best = null;
     for (let i = 0; i < set.length; i++) {
@@ -45,10 +47,13 @@ export function logGroupPatterns(logGroups = []) {
     }
     // The merged pattern takes the place of the first of the two, so the order stays the configured one.
     set = dedupe(set.flatMap((s, k) => (k === best.i ? [best.c] : k === best.j ? [] : [s])));
-    merged = true;
   }
+  // A pattern that is not one of the given ones replaced every given one it covers.
+  const merges = set.filter((s) => !given.includes(s))
+    .map((s) => ({ pattern: `${s}*`, from: given.filter((g) => g.startsWith(s)).map((g) => logGroups[stems.indexOf(g)]) }))
+    .filter((m) => m.from.length > 1);
   const patterns = set.map((s) => `${s}*`);
-  return { patterns: patterns.includes('*') ? ['*'] : patterns, merged };
+  return { patterns: patterns.includes('*') ? ['*'] : patterns, merged: merges.length > 0, merges };
 }
 
 /** The LogGroupPrefix value alone (the first pattern); kept for callers of 0.5.1. */
@@ -84,13 +89,28 @@ export function verifyArgs(a) {
   return args.join(' ');
 }
 
+/**
+ * The verify_readonly.py lines of every host's next steps: the check that the role is read-only
+ * and has the scope printed above (ReadAlarms=false: --no-alarms; AlarmNamePrefix: --alarm-prefix).
+ * `venv`: also make ~/.cache/dawnfix/venv with boto3 (the GitHub steps have installed dawnfix there already).
+ */
+export function verifyLines(a, { raw, venv = false }) {
+  return ['   Check the role is read-only and scoped as above (your own credentials, with iam:SimulatePrincipalPolicy):',
+    ...(venv ? ['   python3 -m venv ~/.cache/dawnfix/venv && ~/.cache/dawnfix/venv/bin/pip install --no-cache-dir boto3'] : []),
+    `   curl -fsSLO ${raw}/infra/aws/verify_readonly.py`,
+    `   ~/.cache/dawnfix/venv/bin/python verify_readonly.py ${a.awsRoleArn || '<RoleArn>'} ${verifyArgs(a)}`,
+    '   Exit 0: go on. Anything else: do not use the role.'];
+}
+
 /** What the role can read: its log group patterns, and what stays account-wide (shared accounts). */
 export function sharedAccountNote(a) {
-  const { patterns, merged } = logGroupPatterns(a.logGroups);
+  const { patterns, merged, merges } = logGroupPatterns(a.logGroups);
   const out = [`   Log groups the role may read: ${patterns.join(', ')}${patterns[0] === '*' ? ' (every log group in the account)' : ''}.`];
   if (merged) {
-    out.push(`   More than ${PREFIX_PARAMS.length} log group families: the closest were merged into a common prefix. Check that no`,
-      '   pattern above reaches another environment\'s log groups (verify_readonly.py --outside-log-group).');
+    out.push(`   ${a.logGroups.length} log groups, and the role takes at most ${PREFIX_PARAMS.length} patterns, so some were merged:`);
+    for (const m of merges) out.push(`     ${m.from.join(', ')} -> ${m.pattern}`);
+    out.push('   Check that no merged pattern reaches another environment\'s log groups (verify_readonly.py --outside-log-group),',
+      '   or give a wider pattern yourself (--log-group \'/ecs/qc/*\' covers every /ecs/qc/ group).');
   }
   out.push('   Shared account (other environments, e.g. production, in the same AWS account)? The role reads');
   out.push(`   log groups matching those patterns only${a.alarms ? (a.alarmPrefix ? ', alarms named ' + a.alarmPrefix + '* only' : ', but EVERY alarm in the account (--alarm-prefix or --no-alarms)') : ', and no alarm at all (ReadAlarms=false)'}.`);

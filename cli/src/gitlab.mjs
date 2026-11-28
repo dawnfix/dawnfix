@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import TEMPLATE_BYTES from '../../templates/gitlab/dawnfix.gitlab-ci.yml';
 import { providerOverrides, roleNameOf } from './aws.mjs';
-import { scopeOverrides } from './scope.mjs';
+import { scopeOverrides, sharedAccountNote, verifyLines } from './scope.mjs';
 import { RAW, REPO_URL, TAG } from './version.mjs';
 
 export const TEMPLATE_PATH = 'templates/gitlab/dawnfix.gitlab-ci.yml';
@@ -72,6 +72,7 @@ export function gitlabNextSteps(a, repo, { wroteCi }) {
         `     --query "Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue" --output text)"`);
     }
     out.push(`   glab variable set DAWNFIX_AWS_REGION --value ${a.awsRegion}`);
+    out.push(...sharedAccountNote(a), ...verifyLines(a, { raw: RAW, venv: true }));
   } else {
     out.push(`${n++}. Workload Identity Federation (roles/logging.viewer only, trusts only ${gl.path} on ${b}):`,
       `   ${REPO_URL}/blob/${TAG}/infra/gcp/setup-wif-gitlab.sh`,

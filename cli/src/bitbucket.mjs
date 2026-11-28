@@ -3,7 +3,7 @@
 // trust, Pipelines, deployment environments, secured deployment variables, the schedule).
 import TEMPLATE_BYTES from '../../templates/bitbucket/bitbucket-pipelines.yml';
 import { providerOverrides, roleNameOf } from './aws.mjs';
-import { scopeOverrides } from './scope.mjs';
+import { scopeOverrides, sharedAccountNote, verifyLines } from './scope.mjs';
 import { RAW, REPO_URL, TAG } from './version.mjs';
 
 export const TEMPLATE_PATH = 'templates/bitbucket/bitbucket-pipelines.yml';
@@ -58,6 +58,7 @@ export function bitbucketNextSteps(a, repo, { wroteCi }) {
       `   Repository variables (Repository settings > Pipelines > Repository variables; not secured, not secrets):`,
       `   DAWNFIX_AWS_ROLE_ARN = ${a.awsRoleArn || `the RoleArn output of the stack dawnfix-read-${bb.slug}`}`,
       `   DAWNFIX_AWS_REGION = ${a.awsRegion}`);
+    out.push(...sharedAccountNote(a), ...verifyLines(a, { raw: RAW, venv: true }));
   } else {
     out.push(`${n++}. Workload Identity Federation (roles/logging.viewer only, trusts only ${full}'s pipelines on ${b}):`,
       `   ${REPO_URL}/blob/${TAG}/infra/gcp/setup-wif-bitbucket.sh`,
