@@ -20,7 +20,7 @@ Metadata:
       - Label: { default: "Bitbucket OIDC provider (one per workspace per AWS account)" }
         Parameters: [CreateOIDCProvider, ExistingOIDCProviderArn]
       - Label: { default: "Scope" }
-        Parameters: [RoleName, LogGroupPrefix, LogGroupPrefix2, LogGroupPrefix3, LogGroupPrefix4, AlarmNamePrefix]
+        Parameters: [RoleName, LogGroupPrefix, LogGroupPrefix2, LogGroupPrefix3, LogGroupPrefix4, ReadAlarms, AlarmNamePrefix]
 
 Parameters:
   Workspace:
@@ -87,6 +87,14 @@ Parameters:
     Description: Optional. A fourth log group name pattern ending in * (see LogGroupPrefix2).
     AllowedPattern: "^([A-Za-z0-9_./#-]*\\*)?$"
     ConstraintDescription: empty, or a log group name prefix ending in *
+  ReadAlarms:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      false when alarms are off (alarms: false in .dawnfix.yml, npx dawnfix init --no-alarms): the
+      role then gets no cloudwatch:DescribeAlarms at all. Check it with verify_readonly.py
+      --no-alarms.
   AlarmNamePrefix:
     Type: String
     Default: ""
@@ -97,6 +105,11 @@ Parameters:
     AllowedPattern: "^[A-Za-z0-9_./#:+=@-]{0,200}$"
 
 Rules:
+  AlarmNamePrefixNeedsAlarms:
+    RuleCondition: !Not [!Equals [!Ref AlarmNamePrefix, ""]]
+    Assertions:
+      - Assert: !Equals [!Ref ReadAlarms, "true"]
+        AssertDescription: AlarmNamePrefix scopes the alarm reads; with ReadAlarms=false there are none. Leave it empty.
   ExistingProviderGiven:
     RuleCondition: !Equals [!Ref CreateOIDCProvider, "false"]
     Assertions:
@@ -117,6 +130,7 @@ Conditions:
   CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
   AnyEnvironment: !Equals [!Ref EnvironmentUuid, ""]
   HasAlarmPrefix: !Not [!Equals [!Ref AlarmNamePrefix, ""]]
+  ReadsAlarms: !Equals [!Ref ReadAlarms, "true"]
   HasLogGroupPrefix2: !Not [!Equals [!Ref LogGroupPrefix2, ""]]
   HasLogGroupPrefix3: !Not [!Equals [!Ref LogGroupPrefix3, ""]]
   HasLogGroupPrefix4: !Not [!Equals [!Ref LogGroupPrefix4, ""]]
@@ -171,14 +185,18 @@ Resources:
               # Nothing else of logs: no Logs Insights and no logs:Describe*. GetQueryResults
               # cannot be scoped to a log group, and with DescribeQueries it reads the results
               # of every principal's queries in the account, past the log group patterns.
-              - Sid: AlarmsInScope
-                Effect: Allow
-                Action:
-                  - cloudwatch:DescribeAlarms
-                Resource: !If
-                  - HasAlarmPrefix
-                  - !Sub "arn:${AWS::Partition}:cloudwatch:*:${AWS::AccountId}:alarm:${AlarmNamePrefix}*"
-                  - "*"
+              # ReadAlarms=false (alarms off): no DescribeAlarms at all.
+              - !If
+                - ReadsAlarms
+                - Sid: AlarmsInScope
+                  Effect: Allow
+                  Action:
+                    - cloudwatch:DescribeAlarms
+                  Resource: !If
+                    - HasAlarmPrefix
+                    - !Sub "arn:${AWS::Partition}:cloudwatch:*:${AWS::AccountId}:alarm:${AlarmNamePrefix}*"
+                    - "*"
+                - !Ref AWS::NoValue
               # GetMetricData and the ELB Describe calls take no resource scoping: account-wide.
               - Sid: LoadBalancerMetrics
                 Effect: Allow

@@ -31,10 +31,20 @@ Hard rules:
    repo:OWNER/REPO:...: use its sub_claim_prefix (repo:OWNER@ID/REPO@ID) in place of
    repo:OWNER/REPO in the trust (SubjectPrefix=<it> with the CloudFormation template), or the role
    can never be assumed. Custom include_claim_keys: stop and tell me the trust cannot match.
+   Ask me whether either account also runs production (or anything whose env values matter).
+   Tell me plainly: lambda:ListFunctions returns every Lambda function's environment variables
+   with their values, in plain text, and ecs:DescribeTaskDefinition returns the containers'
+   plain env values. IAM cannot filter the values out. Parity drops them in memory and reports
+   names only, but whoever can assume the role can read them, secrets left in env vars
+   included. If that is not acceptable for an account, deploy its role with
+   IncludeLambdaEnv=false and/or IncludeEcsEnv=false (no Lambda / no ECS access at all), and put
+   skip: [lambda] / skip: [ecs] on that environment in .parity.yml; parity then does not compare
+   those sources and says so in the report.
 3. One role per environment account. The simplest is the stack parity/iam/parity-role.yaml
    (aws cloudformation deploy --capabilities CAPABILITY_NAMED_IAM --parameter-overrides
    GitHubOrg=.. GitHubRepo=.. Branch=<default branch> [SubjectPrefix=..] CreateOIDCProvider=..
-   [ExistingOIDCProviderArn=..]): the same trust and permissions as the JSON files. Or by hand:
+   [ExistingOIDCProviderArn=..] [IncludeLambdaEnv=false] [IncludeEcsEnv=false]): the same trust
+   and permissions as the JSON files (with the defaults). Or by hand:
    trust parity/iam/github-oidc-trust-policy.json with ACCOUNT_ID and OWNER/REPO filled in
    (repo:OWNER/REPO replaced by the sub_claim_prefix for the immutable subject), permissions
    parity/iam/parity-read-only-policy.json, with aws iam create-role / put-role-policy. It
@@ -48,8 +58,11 @@ Hard rules:
    curl -fsSLO https://raw.githubusercontent.com/dawnfix/dawnfix/REF/infra/aws/verify_readonly.py
    "$HOME/.cache/dawnfix-parity/bin/python" verify_readonly.py <RoleArn> --profile parity \
      --expect-sub repo:OWNER/REPO:ref:refs/heads/<default branch> [--aws-profile <admin profile>]
+     [--no-lambda-env] [--no-ecs-env]
    (the sub_claim_prefix in place of repo:OWNER/REPO for the immutable subject, and
-   :environment:NAME if the role trusts an environment). It must print "read-only, OK": the role
+   :environment:NAME if the role trusts an environment; --no-lambda-env / --no-ecs-env for a
+   role deployed with IncludeLambdaEnv=false / IncludeEcsEnv=false, which then requires those
+   reads to be denied). It must print "read-only, OK": the role
    grants exactly parity-read-only-policy.json, no value read (ssm:GetParameter*,
    secretsmanager:GetSecretValue, kms:Decrypt, ...) and no write, and trusts only that sub.
    If it says REFUSED or exits 2, stop and show me its report. Never widen a policy or loosen
@@ -70,8 +83,12 @@ Hard rules:
 6. Explain: SSM parameter and Secrets Manager values are never read in CI (the metadata policy
    cannot). The plain environment values of ECS task definitions and Lambda functions are
    returned by AWS with the metadata (ecs:DescribeTaskDefinition, lambda:ListFunctions): parity
-   drops them in memory, never stores, prints or sends them. Names appear only in the run's job
-   summary in GitHub.
+   drops them in memory, never stores, prints or sends them, but the role can read them (unless
+   deployed with IncludeLambdaEnv=false / IncludeEcsEnv=false). Names appear only in the run's job
+   summary in GitHub. A plaintext_secret finding means a literal credential sits in a plain env
+   var: move it to Secrets Manager or an SSM SecureString (or, for an AWS key, use the function's
+   or task's own IAM role) and rotate it, since anyone who could read the configuration has
+   seen it.
    Only with the optional Enterprise key DAWNFIX_ENTERPRISE_KEY (I set it myself; it may already exist
    for the main Dawnfix workflow) does the job send counts per finding kind and inventory flag
    plus a hashed environment-pair id (parity/schema/parity-ingest.schema.json) to dawnfix.dev,

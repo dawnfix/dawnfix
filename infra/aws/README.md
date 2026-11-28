@@ -7,7 +7,7 @@ repository** can assume through GitHub OIDC. No access keys exist anywhere.
 |---|---|
 | Trust | `token.actions.githubusercontent.com`, `aud = sts.amazonaws.com`, `sub = repo:ORG/REPO:ref:refs/heads/BRANCH` (or `repo:ORG/REPO:environment:NAME` when `Environment` is set; `SubjectPrefix` replaces `repo:ORG/REPO` for the immutable subject, below). Exact match, no wildcards |
 | Logs | `FilterLogEvents` on log groups matching `LogGroupPrefix` (default `*`) and, when set, `LogGroupPrefix2`, `LogGroupPrefix3`, `LogGroupPrefix4`. Nothing else: no Logs Insights, no `logs:Describe*` |
-| CloudWatch | `DescribeAlarms` (on alarms named `AlarmNamePrefix*` when that is set, else every alarm), `GetMetricData` (account-wide: it takes no resource) |
+| CloudWatch | `DescribeAlarms` (on alarms named `AlarmNamePrefix*` when that is set, else every alarm; not at all with `ReadAlarms=false`), `GetMetricData` (account-wide: it takes no resource) |
 | ELB | `DescribeLoadBalancers`, `DescribeTargetGroups` (account-wide: they take no resource) |
 | Session | `MaxSessionDuration` 3600 s; the workflow asks for 900 s |
 | Output | `RoleArn`: put it in the repo variable `DAWNFIX_AWS_ROLE_ARN` and in `role:` of `.dawnfix.yml` |
@@ -47,9 +47,14 @@ IAM can narrow and what it cannot:
 - Alarms: `alarms: true` reads every alarm in ALARM in the account. Set `alarm_prefix` in
   `.dawnfix.yml` (`init --alarm-prefix`) and the same value as `AlarmNamePrefix` here, which
   scopes `cloudwatch:DescribeAlarms` to `arn:...:alarm:<prefix>*` (the IAM reference lists the
-  alarm resource for DescribeAlarms; core then calls it with that `AlarmNamePrefix`). Check it
-  with the CI dry run: an `AccessDenied` on the AWS source means your account evaluates it
-  differently; then leave `AlarmNamePrefix` empty and keep `alarm_prefix`, or turn alarms off.
+  alarm resource for DescribeAlarms; core then calls it with that `AlarmNamePrefix`). Check the
+  role with `verify_readonly.py --alarm-prefix <prefix>` (allowed on alarms named `<prefix>*`,
+  denied on any other), then with the CI dry run: an `AccessDenied` on the AWS source means your
+  account evaluates it differently; then leave `AlarmNamePrefix` empty and keep `alarm_prefix`,
+  or turn alarms off.
+- Alarms off (`alarms: false`, `init --no-alarms`): deploy with `ReadAlarms=false` and the role
+  gets no `cloudwatch:DescribeAlarms` at all (the default, `true`, keeps the grant for stacks of
+  0.5.3 and earlier). Check it with `verify_readonly.py --no-alarms`. `init` passes both.
 - Load balancers (`alb`): `DescribeLoadBalancers`, `DescribeTargetGroups` and `GetMetricData`
   take no resource, so the role can list every load balancer and read any metric in the account.
   Leave `alb` out if that is not acceptable.
@@ -137,8 +142,27 @@ the role's) before it accepts a role, including roles the customer made by hand:
 
 ```sh
 python infra/aws/verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-read-my-app \
-  --log-group my-api-prod --region us-east-1 [--aws-profile admin] [--json]
+  --log-group my-api-prod --region us-east-1 [--alarm-prefix qc- | --no-alarms] \
+  [--outside-log-group other-env-api] [--aws-profile admin] [--json]
 ```
+
+Alarms are checked against the scope the role was deployed with. The simulator compares
+resources literally, so a `DescribeAlarms` grant on `arn:...:alarm:qc-*` is denied "on `*`";
+0.5.3 refused such a role ("required read actions denied: cloudwatch:DescribeAlarms on *").
+Since 0.5.4:
+
+- `--alarm-prefix PREFIX` (the role's `AlarmNamePrefix`): `DescribeAlarms` must be allowed on
+  an alarm named `PREFIX...` and denied on `*` and on an alarm outside the prefix, and every
+  `Allow` that grants it (by name or by `cloudwatch:Describe*`, `cloudwatch:*`) may name exactly
+  `arn:<partition>:cloudwatch:<region or *>:<account>:alarm:PREFIX*`: any other resource, `*`
+  included, refuses the role.
+- `--no-alarms` (`ReadAlarms=false`): `DescribeAlarms` must be denied on `*`, on every alarm
+  prefix the role's policies name and on an arbitrary alarm, and no `Allow` may grant it. A role
+  that can still list alarms is refused: redeploy it with `ReadAlarms=false`.
+- Neither: one scope is accepted, a grant on `*` or on one alarm-name prefix found in the
+  role's policies (checked inside and outside as above), and the report says which (`alarms:`
+  line, `alarm_scope` in `--json`). More than one (two prefixes, a prefix next to `*`) is
+  refused: check such a role with `--alarm-prefix`.
 
 1. `iam:SimulatePrincipalPolicy` (counts permission boundaries and SCPs): a fixed list of
    writes and secret reads (`logs:DeleteLogGroup`, `logs:PutLogEvents`,
@@ -181,6 +205,9 @@ python infra/aws/verify_readonly.py arn:aws:iam::123456789012:role/fleet-read --
   `secretsmanager:DescribeSecret`, `ecs:ListServices`, `ecs:DescribeServices`,
   `ecs:DescribeTaskDefinition`, `lambda:ListFunctions`, `sts:GetCallerIdentity`, and
   `cloudtrail:LookupEvents` (the template's opt-in; reported, not fatal, when denied).
+  `ListFunctions` and `DescribeTaskDefinition` return plain environment values; a role deployed
+  with `IncludeLambdaEnv=false` / `IncludeEcsEnv=false` is checked with `--no-lambda-env` /
+  `--no-ecs-env`, which require `lambda:ListFunctions` / the three ECS reads to be denied.
 - `receipt`: the Receipt role (`receipt/iam/receipt-role.yaml`): `ce:GetCostAndUsage` only.
 
 For both, every value read (`ssm:GetParameter*`, `secretsmanager:GetSecretValue`,

@@ -48,9 +48,41 @@ def test_subject_prefix_accepts_the_immutable_form_only(t):
     assert t["Conditions"]["HasSubjectPrefix"] == {"Fn::Not": [{"Fn::Equals": [{"Ref": "SubjectPrefix"}, ""]}]}
 
 
-def test_the_policy_is_the_json_policy_word_for_word(t):
+def _statements(t, lambda_env=True, ecs_env=True):
+    """The policy as deployed: each Fn::If [ReadsLambda|ReadsEcs, statement, AWS::NoValue] decided."""
+    on = {"ReadsLambda": lambda_env, "ReadsEcs": ecs_env}
     (pol,) = t["Resources"]["ParityRole"]["Properties"]["Policies"]
-    assert pol["PolicyDocument"] == json.loads((IAM / "parity-read-only-policy.json").read_text())
+    out = []
+    for st in pol["PolicyDocument"]["Statement"]:
+        if set(st) == {"Fn::If"}:
+            cond, yes, no = st["Fn::If"]
+            assert no == {"Ref": "AWS::NoValue"}
+            st = yes if on[cond] else None
+        if st is not None:
+            out.append(st)
+    return {**pol["PolicyDocument"], "Statement": out}
+
+
+def test_the_policy_is_the_json_policy_word_for_word(t):
+    # With the defaults (IncludeLambdaEnv and IncludeEcsEnv true).
+    assert _statements(t) == json.loads((IAM / "parity-read-only-policy.json").read_text())
+
+
+def test_env_value_sources_can_be_left_out(t):
+    for name in ("IncludeLambdaEnv", "IncludeEcsEnv"):
+        assert t["Parameters"][name]["Default"] == "true"
+        assert t["Parameters"][name]["AllowedValues"] == ["true", "false"]
+    assert t["Conditions"]["ReadsLambda"] == {"Fn::Equals": [{"Ref": "IncludeLambdaEnv"}, "true"]}
+    assert t["Conditions"]["ReadsEcs"] == {"Fn::Equals": [{"Ref": "IncludeEcsEnv"}, "true"]}
+
+    def actions(**kw):
+        return {a for st in _statements(t, **kw)["Statement"] for a in st["Action"]}
+
+    assert "lambda:ListFunctions" not in actions(lambda_env=False)
+    assert not {a for a in actions(ecs_env=False) if a.startswith("ecs:")}
+    assert actions(lambda_env=False, ecs_env=False) == {
+        "ssm:DescribeParameters", "secretsmanager:ListSecrets", "secretsmanager:DescribeSecret",
+        "sts:GetCallerIdentity", "cloudtrail:LookupEvents"}
 
 
 def test_trust_is_the_json_trust_with_a_subject_prefix(t):

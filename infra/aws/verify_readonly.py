@@ -3,10 +3,11 @@
 
     python verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-read \
         [--log-group /ecs/qc/api ...] [--outside-log-group /ecs/prod/api ...] \
+        [--alarm-prefix qc- | --no-alarms] \
         [--region us-east-1] [--aws-profile admin] [--json]
     python verify_readonly.py arn:aws:iam::123456789012:role/fleet-read --profile fleet
     python verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-parity --profile parity \
-        [--expect-sub repo:ORG/REPO:ref:refs/heads/main]
+        [--expect-sub repo:ORG/REPO:ref:refs/heads/main] [--no-lambda-env] [--no-ecs-env]
     python verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-receipt --profile receipt \
         [--expect-sub repo:ORG/REPO:environment:dawnfix-receipt]
 
@@ -19,7 +20,10 @@ value; `receipt`, receipt/iam/receipt-role.yaml, ce:GetCostAndUsage only). For `
 and every write must be denied, the trust must be GitHub OIDC only, and its sub must be the
 template's form: repo:ORG/REPO or the immutable repo:ORG@ID/REPO@ID (SubjectPrefix), then
 :ref:refs/heads/BRANCH or :environment:NAME for parity, :environment:NAME for receipt.
-`--expect-sub` also requires that exact sub. The caller's AWS credentials profile is
+`--expect-sub` also requires that exact sub. `--no-lambda-env` / `--no-ecs-env` (parity): the
+role was deployed with IncludeLambdaEnv=false / IncludeEcsEnv=false, so lambda:ListFunctions /
+the ECS reads (DescribeTaskDefinition returns plain env values) must be DENIED instead of
+required. The caller's AWS credentials profile is
 `--aws-profile`; an older `--profile <aws profile>` that names no role profile is still taken
 as that, with a note on stderr.
 
@@ -32,7 +36,14 @@ Run it with the customer's own (admin) credentials, not the role's. Three checks
    dawnfix-core calls) must be allowed. With --outside-log-group (log groups of other
    environments in a shared account, production next to QC), the log reads must be DENIED on
    each of those: the role's log group patterns (LogGroupPrefix, LogGroupPrefix2-4) do not
-   reach them.
+   reach them. Alarms (dawnfix profile): with --alarm-prefix PREFIX (the role's AlarmNamePrefix),
+   cloudwatch:DescribeAlarms must be allowed on arn:...:alarm:PREFIX* and DENIED on "*" and on
+   an alarm outside it, and every Allow that grants it (cloudwatch:Describe*, cloudwatch:* too)
+   may name exactly arn:<partition>:cloudwatch:<region or *>:<account>:alarm:PREFIX* and nothing
+   else; with --no-alarms (ReadAlarms=false) it must be DENIED on "*", on every alarm prefix the
+   policies name and on an arbitrary alarm, and no Allow may grant it; with neither, one scope
+   ("*" or one alarm-name prefix found in the policies) is accepted and named (alarm_scope),
+   and more than one (two prefixes, a prefix next to "*") is refused.
 2. Policy scan: every Allow statement in the role's inline and attached policies may only
    grant actions inside READ_ONLY_PATTERNS, and no pattern that covers CROSS_SCOPE_READS.
    The simulator matches resources literally, so a
@@ -51,7 +62,7 @@ import json
 import re
 import sys
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 ROLE_ARN = re.compile(r"^arn:(aws[a-z-]*):iam::(\d{12}):role/(?:[\w+=,.@-]+/)*([\w+=,.@-]+)$")
 GITHUB_OIDC = "token.actions.githubusercontent.com"
@@ -69,6 +80,13 @@ REQUIRED_READ_ACTIONS = (
 EXPECTED_READ_ACTIONS: tuple[str, ...] = ()
 # Log actions that are scoped to log groups by the template; simulated per log group.
 LOG_GROUP_SCOPED = {"logs:FilterLogEvents"}
+# Scoped to alarm names by the template's AlarmNamePrefix (arn:...:alarm:<prefix>*), or not
+# granted at all with ReadAlarms=false. The simulator matches resources literally, so a
+# prefix-scoped grant is implicitDeny on "*": it is simulated on an alarm ARN instead.
+DESCRIBE_ALARMS = "cloudwatch:DescribeAlarms"
+ALARM_ARN = re.compile(r"^arn:[a-z-]+:cloudwatch:[^:]*:[^:]*:alarm:(.*)$")
+PROBE_ALARM = "dawnfix-verify-probe"
+OUTSIDE_ALARM = "dawnfix-verify-outside-alarm-prefix"
 
 # Reads that escape LogGroupPrefix. GetQueryResults takes no resource, so with DescribeQueries
 # (or logs:Describe*) a role can list and read the results of ANY principal's Logs Insights
@@ -193,11 +211,14 @@ class RoleProfile:
     # When set: the trust is GitHub OIDC only, and every sub value must match this exactly.
     oidc_sub: re.Pattern | None = None
     oidc_sub_form: str = ""
+    # Actions scoped to alarm names (AlarmNamePrefix): checked on alarm ARNs, not only on "*".
+    alarm_scoped: frozenset[str] = frozenset()
 
 
 ROLE_PROFILES: dict[str, RoleProfile] = {
     "dawnfix": RoleProfile("dawnfix", REQUIRED_READ_ACTIONS, EXPECTED_READ_ACTIONS, WRITE_ACTIONS,
-                             READ_ONLY_PATTERNS, frozenset(LOG_GROUP_SCOPED)),
+                             READ_ONLY_PATTERNS, frozenset(LOG_GROUP_SCOPED),
+                             alarm_scoped=frozenset({DESCRIBE_ALARMS})),
     "fleet": RoleProfile("fleet", FLEET_REQUIRED_ACTIONS, (), FLEET_WRITE_ACTIONS, FLEET_READ_ONLY_PATTERNS,
                          frozenset(), external_id_required=True),
     "parity": RoleProfile("parity", PARITY_REQUIRED_ACTIONS, PARITY_EXPECTED_ACTIONS, PARITY_WRITE_ACTIONS,
@@ -210,6 +231,28 @@ ROLE_PROFILES: dict[str, RoleProfile] = {
                            oidc_sub_form="repo:ORG/REPO (or repo:ORG@ID/REPO@ID):environment:NAME"),
 }
 DEFAULT_PROFILE = ROLE_PROFILES["dawnfix"]
+
+# Parity's opt-outs (parity/iam/parity-role.yaml IncludeLambdaEnv / IncludeEcsEnv = false):
+# lambda:ListFunctions and ecs:DescribeTaskDefinition return plain environment values, which
+# IAM cannot filter out. Left out of the role, they must then be denied.
+PARITY_LAMBDA_ACTIONS = ("lambda:ListFunctions",)
+PARITY_ECS_ACTIONS = ("ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition")
+OPT_OUT_HINTS = {**{a: " (deployed with IncludeLambdaEnv=false? pass --no-lambda-env)" for a in PARITY_LAMBDA_ACTIONS},
+                 **{a: " (deployed with IncludeEcsEnv=false? pass --no-ecs-env)" for a in PARITY_ECS_ACTIONS}}
+
+
+def without(profile: RoleProfile, actions, must_be_denied: bool = True) -> RoleProfile:
+    """The profile with `actions` no longer required (and, by default, required to be denied)."""
+    actions = tuple(actions)
+    return replace(
+        profile,
+        required=tuple(a for a in profile.required if a not in actions),
+        expected=tuple(a for a in profile.expected if a not in actions),
+        writes=tuple(dict.fromkeys(profile.writes + (actions if must_be_denied else ()))),
+        read_only_patterns=tuple(p for p in profile.read_only_patterns
+                                 if not (must_be_denied and p in {a.lower() for a in actions})),
+        alarm_scoped=frozenset(a for a in profile.alarm_scoped if a not in actions),
+    )
 
 
 class UsageError(Exception):
@@ -226,6 +269,9 @@ class Report:
     trust_problems: list[str] = field(default_factory=list)
     outside_reads: list[str] = field(default_factory=list)  # "action on log group" (--outside-log-group)
     unchecked: list[str] = field(default_factory=list)
+    # dawnfix profile: "*" (every alarm), "prefix:<p>" (AlarmNamePrefix), "off" (not granted)
+    alarm_scope: str | None = None
+    notes: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -243,6 +289,8 @@ class Report:
             "trust_problems": self.trust_problems,
             "outside_reads": self.outside_reads,
             "unchecked": self.unchecked,
+            "alarm_scope": self.alarm_scope,
+            "notes": self.notes,
         }
 
 
@@ -256,6 +304,56 @@ def parse_role_arn(arn: str) -> tuple[str, str, str]:
 
 def log_group_arn(partition: str, region: str, account: str, name: str) -> str:
     return f"arn:{partition}:logs:{region}:{account}:log-group:{name}"
+
+
+def alarm_arn(partition: str, region: str, account: str, name: str) -> str:
+    return f"arn:{partition}:cloudwatch:{region}:{account}:alarm:{name}"
+
+
+def outside_alarm_name(prefix: str) -> str:
+    """An alarm name that does not start with prefix."""
+    name = OUTSIDE_ALARM
+    while name.startswith(prefix):
+        name = "x" + name
+    return name
+
+
+def alarm_grants(docs: list[tuple[str, dict]], action: str = DESCRIBE_ALARMS) -> list[tuple[str, str]]:
+    """(policy, resource) for every Allow that grants `action`, by name or by a wildcard such as
+    cloudwatch:Describe* or cloudwatch:*. An Allow with NotAction that does not exclude it counts
+    as a grant on its resources too."""
+    found = []
+    for source, doc in docs:
+        for st in _as_list(doc.get("Statement")):
+            if st.get("Effect") != "Allow":
+                continue
+            if "NotAction" in st:
+                grants = not any(fnmatch.fnmatchcase(action.lower(), str(x).lower()) for x in _as_list(st["NotAction"]))
+            else:
+                grants = any(fnmatch.fnmatchcase(action.lower(), str(x).lower()) for x in _as_list(st.get("Action")))
+            if not grants:
+                continue
+            resources = _as_list(st.get("Resource")) if "NotResource" not in st else ["*"]
+            found.extend((source, str(r)) for r in resources)
+    return found
+
+
+def grant_prefix(resource: str) -> str | None:
+    """PREFIX when `resource` is arn:...:alarm:PREFIX* with no other wildcard, else None."""
+    m = ALARM_ARN.match(resource)
+    if m and m.group(1).endswith("*") and not any(c in m.group(1)[:-1] for c in "*?"):
+        return m.group(1)[:-1]
+    return None
+
+
+def alarm_prefixes(docs: list[tuple[str, dict]], action: str = DESCRIBE_ALARMS) -> list[str]:
+    """The alarm-name prefixes Allow statements grant `action` on (arn:...:alarm:PREFIX*)."""
+    return list(dict.fromkeys(p for _, r in alarm_grants(docs, action) if (p := grant_prefix(r)) is not None))
+
+
+def exact_prefix_grant(resource: str, partition: str, region: str, account: str, prefix: str) -> bool:
+    """arn:<partition>:cloudwatch:<region or *>:<account>:alarm:<prefix>*, and nothing wider."""
+    return resource in (f"arn:{partition}:cloudwatch:{r}:{account}:alarm:{prefix}*" for r in (region, "*"))
 
 
 def simulate(iam, role_arn: str, actions, resource: str = "*") -> dict[str, str]:
@@ -386,8 +484,15 @@ def trust_problems(trust: dict, external_id_required: bool = False, oidc_sub: re
 
 
 def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
-           profile: RoleProfile = DEFAULT_PROFILE, outside_log_groups=(), expect_sub: str | None = None) -> Report:
+           profile: RoleProfile = DEFAULT_PROFILE, outside_log_groups=(), expect_sub: str | None = None,
+           alarm_prefix: str | None = None, no_alarms: bool = False) -> Report:
     partition, account, role_name = parse_role_arn(role_arn)
+    if alarm_prefix is not None and no_alarms:
+        raise UsageError("--alarm-prefix and --no-alarms contradict each other")
+    if (alarm_prefix is not None or no_alarms) and not profile.alarm_scoped:
+        raise UsageError(f"--alarm-prefix and --no-alarms are for the dawnfix role, not {profile.name}")
+    if alarm_prefix is not None and (not alarm_prefix or any(c in alarm_prefix for c in "*?")):
+        raise UsageError("--alarm-prefix takes the AlarmNamePrefix value itself, without * (e.g. qc-)")
     report = Report(role_arn)
 
     # 1. Simulation.
@@ -397,9 +502,12 @@ def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
     for a in profile.writes:
         if decisions.get(a) == "allowed":
             report.allowed_writes.append(f"{a} on *")
+    # Alarm-scoped reads are settled below, once the policy documents are read.
+    alarm_reads = [a for a in unscoped_reads if a in profile.alarm_scoped]
     for a in unscoped_reads:
-        if decisions.get(a) != "allowed":
-            (report.denied_required if a in profile.required else report.denied_expected).append(f"{a} on *")
+        if a not in alarm_reads and decisions.get(a) != "allowed":
+            hint = OPT_OUT_HINTS.get(a, "") if profile.name == "parity" else ""
+            (report.denied_required if a in profile.required else report.denied_expected).append(f"{a} on *{hint}")
 
     scoped_reads = [a for a in all_reads if a in profile.log_group_scoped]
     log_writes = [a for a in profile.writes if a.startswith("logs:")]
@@ -424,8 +532,16 @@ def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
         d = simulate(iam, role_arn, scoped_reads, log_group_arn(partition, region, account, name))
         report.outside_reads.extend(f"{a} on {name}" for a in scoped_reads if d.get(a) == "allowed")
 
-    # 2. Policy scan. 3. Trust.
-    report.extra_grants = extra_grants(policy_documents(iam, role_name), profile.read_only_patterns)
+    # 2. Policy scan.
+    docs = policy_documents(iam, role_name)
+    report.extra_grants = extra_grants(docs, profile.read_only_patterns)
+
+    # Alarms: every alarm ("*"), an alarm-name prefix (AlarmNamePrefix) or none (ReadAlarms=false).
+    if alarm_reads:
+        _check_alarms(iam, report, role_arn, (partition, region, account), alarm_reads, decisions, docs, profile,
+                      alarm_prefix, no_alarms)
+
+    # 3. Trust.
     role = iam.get_role(RoleName=role_name)["Role"]
     report.trust_problems = trust_problems(_doc(role.get("AssumeRolePolicyDocument") or {}),
                                            profile.external_id_required, profile.oidc_sub, profile.oidc_sub_form,
@@ -433,16 +549,107 @@ def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
     return report
 
 
+def _denied(report: Report, profile: RoleProfile, action: str, text: str) -> None:
+    (report.denied_required if action in profile.required else report.denied_expected).append(text)
+
+
+def _check_alarms(iam, report: Report, role_arn: str, where: tuple[str, str, str], actions: list[str],
+                  decisions: dict[str, str], docs, profile: RoleProfile, alarm_prefix: str | None,
+                  no_alarms: bool) -> None:
+    """Fail closed: --no-alarms means no grant at all, --alarm-prefix P means only alarm:P*, and
+    without either a single scope ("*" or one prefix) is accepted and named."""
+    partition, region, account = where
+    grants = alarm_grants(docs)
+    on_star = all(decisions.get(a) == "allowed" for a in actions)
+    if no_alarms:
+        # Simulated on "*", on every prefix the policy names and on an arbitrary alarm; plus the scan.
+        probes = ["*"] + [alarm_arn(*where, p + PROBE_ALARM) for p in alarm_prefixes(docs)] \
+            + [alarm_arn(*where, OUTSIDE_ALARM)]
+        for res in dict.fromkeys(probes):
+            d = decisions if res == "*" else simulate(iam, role_arn, actions, res)
+            report.allowed_writes.extend(f"{a} on {res} (--no-alarms: the role must not list any alarm; "
+                                         "redeploy it with ReadAlarms=false)" for a in actions if d.get(a) == "allowed")
+        for source, res in grants:
+            report.extra_grants.append(f"{source}: {DESCRIBE_ALARMS} on {res} (--no-alarms: ReadAlarms=false grants none)")
+        report.alarm_scope = "off" if not (grants or report.allowed_writes) else "*"
+        return
+    if alarm_prefix is not None:
+        report.alarm_scope = f"prefix:{alarm_prefix}"
+        for source, res in grants:
+            if not exact_prefix_grant(res, partition, region, account, alarm_prefix):
+                report.outside_reads.append(f"{DESCRIBE_ALARMS} granted on {res} ({source}): wider than, or other "
+                                            f"than, alarms named {alarm_prefix}*")
+        if on_star:
+            report.outside_reads.extend(f"{a} on * (outside {alarm_prefix}*)" for a in actions)
+        _check_alarm_prefix(iam, report, role_arn, where, actions, alarm_prefix, profile)
+        return
+    scopes = list(dict.fromkeys(res for _, res in grants))
+    if on_star:
+        report.alarm_scope = "*"
+        report.notes.append(f"{', '.join(actions)} is granted on every alarm in the account (no AlarmNamePrefix); "
+                            "in an account shared with other environments deploy with AlarmNamePrefix (and "
+                            "check with --alarm-prefix), or ReadAlarms=false when alarms are off")
+        if len(scopes) > 1:
+            report.outside_reads.append(f"{DESCRIBE_ALARMS} granted on several scopes ({', '.join(scopes)}): one "
+                                        "scope only; pass --alarm-prefix PREFIX to check a prefix-scoped role")
+        return
+    prefixes = alarm_prefixes(docs)
+    granted = []
+    for prefix in prefixes:
+        d = simulate(iam, role_arn, actions, alarm_arn(*where, prefix + PROBE_ALARM))
+        if all(d.get(a) == "allowed" for a in actions):
+            granted.append(prefix)
+    if not granted:
+        for a in actions:
+            _denied(report, profile, a, f"{a} on *"
+                    + (f" and on alarms named {', '.join(p + '*' for p in prefixes)}" if prefixes else "")
+                    + " (a role deployed with AlarmNamePrefix: pass --alarm-prefix PREFIX;"
+                      " with ReadAlarms=false: pass --no-alarms)")
+        return
+    report.alarm_scope = "prefix:" + ",".join(granted)
+    if len(scopes) > 1:
+        # Several prefixes, or a prefix next to some other resource: not one scope, not accepted.
+        report.outside_reads.append(f"{DESCRIBE_ALARMS} granted on several scopes ({', '.join(scopes)}): the "
+                                    "role must grant one AlarmNamePrefix only; check it with --alarm-prefix PREFIX")
+    else:
+        report.notes.append(f"{', '.join(actions)} is scoped to alarms named {granted[0]}* (AlarmNamePrefix, read "
+                            "from the role's policy); alarm_prefix in .dawnfix.yml must be the same")
+    for prefix in granted:
+        _check_alarm_prefix(iam, report, role_arn, where, actions, prefix, profile, inside_checked=True)
+
+
+def _check_alarm_prefix(iam, report: Report, role_arn: str, where: tuple[str, str, str], actions: list[str],
+                        prefix: str, profile: RoleProfile, inside_checked: bool = False) -> None:
+    """Allowed on an alarm named PREFIX..., denied on one outside it."""
+    if not inside_checked:
+        d = simulate(iam, role_arn, actions, alarm_arn(*where, prefix + PROBE_ALARM))
+        for a in actions:
+            if d.get(a) != "allowed":
+                _denied(report, profile, a, f"{a} on alarms named {prefix}* (is the role's AlarmNamePrefix {prefix!r}?)")
+    outside = outside_alarm_name(prefix)
+    d = simulate(iam, role_arn, actions, alarm_arn(*where, outside))
+    report.outside_reads.extend(f"{a} on alarm {outside} (outside {prefix}*)" for a in actions if d.get(a) == "allowed")
+
+
 def render(report: Report) -> str:
     lines = [f"{report.role_arn}: {'read-only, OK' if report.ok else 'REFUSED'}"]
+    if report.alarm_scope == "*":
+        lines.append("  alarms: every alarm in the account (cloudwatch:DescribeAlarms on *)")
+    elif report.alarm_scope == "off":
+        lines.append("  alarms: none readable (ReadAlarms=false)")
+    elif report.alarm_scope:
+        names = ", ".join(p + "*" for p in report.alarm_scope.split(":", 1)[1].split(","))
+        lines.append(f"  alarms: only those named {names} (AlarmNamePrefix)")
     for title, items in (
         ("write or out-of-scope actions allowed", report.allowed_writes),
         ("required read actions denied", report.denied_required),
         ("grants outside the read-only scope", report.extra_grants),
         ("trust policy", report.trust_problems),
-        ("log reads allowed on --outside-log-group (narrow LogGroupPrefix, LogGroupPrefix2-4)", report.outside_reads),
+        ("reads allowed outside the scope (--outside-log-group: narrow LogGroupPrefix, LogGroupPrefix2-4; "
+         "alarms: AlarmNamePrefix)", report.outside_reads),
         ("expected read actions denied (not fatal)", report.denied_expected),
         ("not checked", report.unchecked),
+        ("notes", report.notes),
     ):
         if items:
             lines.append(f"  {title}:")
@@ -464,6 +671,15 @@ def main(argv=None, iam=None) -> int:
     p.add_argument("--expect-sub", metavar="SUB",
                    help="the exact GitHub OIDC sub the trust must allow, e.g. "
                         "repo:ORG/REPO:environment:dawnfix-receipt (or repo:ORG@ID/REPO@ID:...)")
+    p.add_argument("--alarm-prefix", metavar="PREFIX",
+                   help="dawnfix role deployed with AlarmNamePrefix=PREFIX: DescribeAlarms must be allowed on "
+                        "alarms named PREFIX* and denied on others")
+    p.add_argument("--no-alarms", action="store_true",
+                   help="dawnfix role deployed with ReadAlarms=false (alarms off): DescribeAlarms is not required")
+    p.add_argument("--no-lambda-env", action="store_true",
+                   help="parity role deployed with IncludeLambdaEnv=false: lambda:ListFunctions must be denied")
+    p.add_argument("--no-ecs-env", action="store_true",
+                   help="parity role deployed with IncludeEcsEnv=false: the ECS reads must be denied")
     p.add_argument("--aws-profile", help="AWS profile for the caller (not the role)")
     p.add_argument("--json", action="store_true", help="print the report as JSON")
     args = p.parse_args(argv)
@@ -476,11 +692,18 @@ def main(argv=None, iam=None) -> int:
         args.profile = "dawnfix"
     try:
         parse_role_arn(args.role_arn)
+        profile = ROLE_PROFILES[args.profile]
+        if (args.no_lambda_env or args.no_ecs_env) and profile.name != "parity":
+            raise UsageError("--no-lambda-env and --no-ecs-env are for --profile parity")
+        if args.no_lambda_env:
+            profile = without(profile, PARITY_LAMBDA_ACTIONS)
+        if args.no_ecs_env:
+            profile = without(profile, PARITY_ECS_ACTIONS)
         if iam is None:
             import boto3
             iam = boto3.session.Session(profile_name=aws_profile).client("iam")
-        report = verify(iam, args.role_arn, args.log_group, args.region, ROLE_PROFILES[args.profile],
-                        args.outside_log_group, args.expect_sub)
+        report = verify(iam, args.role_arn, args.log_group, args.region, profile,
+                        args.outside_log_group, args.expect_sub, args.alarm_prefix, args.no_alarms)
     except UsageError as e:
         print(f"verify_readonly: {e}", file=sys.stderr)
         return 2

@@ -155,7 +155,12 @@ def _glob_any(name: str, patterns: list[str]) -> bool:
 
 def collect_compute(snap: Snapshot, env: EnvConf, aws: EnvAws, known: Known,
                     hasher: ValueHasher | None = None) -> Snapshot:
-    for ecs_conf in env.ecs:
+    # skip: [ecs, lambda] (a role without IncludeEcsEnv / IncludeLambdaEnv): never called.
+    if "ecs" in env.skip and env.ecs:
+        snap.warnings.append(f"{env.name}: ecs skipped (skip: [ecs]); its task definitions are not compared")
+    if "lambda" in env.skip and env.lambda_patterns:
+        snap.warnings.append(f"{env.name}: lambda skipped (skip: [lambda]); its functions are not compared")
+    for ecs_conf in ([] if "ecs" in env.skip else env.ecs):
         ecs = aws.client("ecs")
         targets = []   # (label, taskDefinition arn-or-family)
         if ecs_conf.services:
@@ -196,7 +201,7 @@ def collect_compute(snap: Snapshot, env: EnvConf, aws: EnvAws, known: Known,
                 ))
             del entries
 
-    if env.lambda_patterns:
+    if env.lambda_patterns and "lambda" not in env.skip:
         lam = aws.client("lambda")
         params = {"MaxItems": 50}
         for _ in range(MAX_PAGES):

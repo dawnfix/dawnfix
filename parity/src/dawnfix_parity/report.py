@@ -28,6 +28,20 @@ def _label(kind, res: DiffResult):
     return LABEL.get(kind, kind).format(left=res.left, right=res.right)
 
 
+# What to do about a literal secret: AWS returns plain env values to anyone who may read the
+# function's or task definition's configuration, so the value is exposed, not only misplaced.
+PLAINTEXT_NEXT_STEP = (
+    "next step: move each literal secret above to Secrets Manager or an SSM SecureString and "
+    "reference it (ECS secrets.valueFrom, Lambda: read it at start-up), or, for an AWS access key, "
+    "delete it and use the function's or task's IAM role; then rotate it. Anyone who can read the "
+    "function's or task definition's configuration (lambda:ListFunctions, ecs:DescribeTaskDefinition, "
+    "the console) has been able to read the value.")
+
+
+def next_steps(res: DiffResult) -> list[str]:
+    return [PLAINTEXT_NEXT_STEP] if any(f.kind == "plaintext_secret" and not f.allowed for f in res.findings) else []
+
+
 def diff_text(res: DiffResult, fail_on) -> str:
     lines = [f"{brand.PRODUCT_NAME}: {res.left} vs {res.right}"
              f" ({res.counts.get('keys_left', 0)} vs {res.counts.get('keys_right', 0)} keys,"
@@ -51,6 +65,9 @@ def diff_text(res: DiffResult, fail_on) -> str:
                      " (salted SHA-256, compared in memory; nothing printed or stored)")
     for w in res.warnings:
         lines.append(f"warning: {w}")
+    for step in next_steps(res):
+        lines.append("")
+        lines.append(step)
     lines.append("")
     lines.append(f"{len(active)} finding(s) fail the check" if active else "check: pass")
     return "\n".join(lines) + "\n"
@@ -80,6 +97,9 @@ def diff_markdown(res: DiffResult, fail_on) -> str:
         out.append("")
     for w in res.warnings:
         out.append(f"> warning: {_md(w)}")
+    for step in next_steps(res):
+        out.append(f"**Next step:** {_md(step.removeprefix('next step: '))}")
+        out.append("")
     out.append(f"<sub>{brand.PRODUCT_NAME} · read-only · names and metadata only</sub>")
     return "\n".join(out) + "\n"
 
@@ -88,6 +108,7 @@ def diff_json(res: DiffResult, fail_on) -> str:
     d = res.to_dict()
     d["fail_on"] = list(fail_on)
     d["failing"] = len(res.active(fail_on))
+    d["next_steps"] = next_steps(res)
     return json.dumps(d, indent=2, default=str) + "\n"
 
 

@@ -164,7 +164,7 @@ class World:
     def factory(self, env_conf):
         return EnvAws(env_conf, session=self.session, clients=self.clients[env_conf.name])
 
-    def queue_env(self, env, hashes=False, lookups=True):
+    def queue_env(self, env, hashes=False, lookups=True, skip=()):
         w = WORLD[env]
         ssm, sm = self.stub(env, "ssm"), self.stub(env, "secretsmanager")
         ecs, lam = self.stub(env, "ecs"), self.stub(env, "lambda")
@@ -184,16 +184,20 @@ class World:
                                 {"SecretId": s["ARN"]})
         svc_arn = f"arn:aws:ecs:{REGION}:{DEV if env == 'dev' else PROD}:service/shop-{env}/{w['service']}"
         td_arn = f"arn:aws:ecs:{REGION}:{DEV if env == 'dev' else PROD}:task-definition/{w['task_def']['family']}:{w['task_def']['revision']}"
-        ecs.add_response("list_services", {"serviceArns": [svc_arn]}, {"cluster": f"shop-{env}", "maxResults": 100})
-        ecs.add_response("describe_services", {"services": [{"serviceName": w["service"], "taskDefinition": td_arn}]},
-                         {"cluster": f"shop-{env}", "services": [svc_arn]})
-        ecs.add_response("describe_task_definition", {"taskDefinition": w["task_def"]}, {"taskDefinition": td_arn})
-        lam.add_response("list_functions", {"Functions": w["functions"]}, {"MaxItems": 50})
-        if env == "prod" and lookups:
-            # dangling bare valueFrom, then the /shop/dev/ prefix that prod's Lambda points at
+        if "ecs" not in skip:
+            ecs.add_response("list_services", {"serviceArns": [svc_arn]}, {"cluster": f"shop-{env}", "maxResults": 100})
+            ecs.add_response("describe_services", {"services": [{"serviceName": w["service"], "taskDefinition": td_arn}]},
+                             {"cluster": f"shop-{env}", "services": [svc_arn]})
+            ecs.add_response("describe_task_definition", {"taskDefinition": w["task_def"]}, {"taskDefinition": td_arn})
+        if "lambda" not in skip:
+            lam.add_response("list_functions", {"Functions": w["functions"]}, {"MaxItems": 50})
+        if env == "prod" and lookups and "ecs" not in skip:
+            # dangling bare valueFrom (ECS)
             ssm.add_response("describe_parameters", {"Parameters": []},
                              {"ParameterFilters": [{"Key": "Name", "Option": "Equals",
                                                     "Values": ["/shop/prod/DB_URL_OLD"]}], "MaxResults": 10})
+        if env == "prod" and lookups and "lambda" not in skip:
+            # the /shop/dev/ prefix that prod's Lambda points at
             ssm.add_response("describe_parameters", {"Parameters": []},
                              {"ParameterFilters": [{"Key": "Path", "Option": "Recursive", "Values": ["/shop/dev"]}],
                               "MaxResults": 1})

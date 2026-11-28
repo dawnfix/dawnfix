@@ -102,8 +102,9 @@ def test_trust_policy(t):
 
 
 def _policy_actions(t):
+    """The statements, each conditional one (Fn::If [cond, statement, AWS::NoValue]) unwrapped."""
     (pol,) = t["Resources"]["ReadRole"]["Properties"]["Policies"]
-    return pol["PolicyDocument"]["Statement"]
+    return [st["Fn::If"][1] if set(st) == {"Fn::If"} else st for st in pol["PolicyDocument"]["Statement"]]
 
 
 def test_policy_is_exactly_the_read_set(t):
@@ -112,6 +113,31 @@ def test_policy_is_exactly_the_read_set(t):
     assert actions == sorted(vr.REQUIRED_READ_ACTIONS)
     assert all(st["Effect"] == "Allow" and "NotAction" not in st for st in _policy_actions(t))
     assert not [a for a in actions if any(x.lower() == a.lower() for x in vr.CROSS_SCOPE_READS)]
+
+
+def test_alarm_statement_only_with_read_alarms(t):
+    (pol,) = t["Resources"]["ReadRole"]["Properties"]["Policies"]
+    (wrapped,) = [st for st in pol["PolicyDocument"]["Statement"] if set(st) == {"Fn::If"}]
+    cond, st, no = wrapped["Fn::If"]
+    assert cond == "ReadsAlarms" and st["Sid"] == "AlarmsInScope" and no == {"Ref": "AWS::NoValue"}
+    assert t["Conditions"]["ReadsAlarms"] == {"Fn::Equals": [{"Ref": "ReadAlarms"}, "true"]}
+    # Backwards compatible: alarms are read unless ReadAlarms=false.
+    assert t["Parameters"]["ReadAlarms"]["Default"] == "true"
+    assert t["Parameters"]["ReadAlarms"]["AllowedValues"] == ["true", "false"]
+    rule = t["Rules"]["AlarmNamePrefixNeedsAlarms"]
+    assert rule["Assertions"][0]["Assert"] == {"Fn::Equals": [{"Ref": "ReadAlarms"}, "true"]}
+
+
+@pytest.mark.parametrize("params,resource", [
+    ({}, "*"),
+    ({"AlarmNamePrefix": "qc-"}, "arn:aws:cloudwatch:*:123456789012:alarm:qc-*"),
+    ({"ReadAlarms": "false"}, None),
+])
+def test_rendered_alarm_grant(params, resource):
+    (doc,) = cfn_yaml.deployed(TEMPLATE, "ReadRole", **params)[0].values()
+    alarms = [st for st in doc["Statement"] if "cloudwatch:DescribeAlarms" in st["Action"]]
+    assert [st["Resource"] for st in alarms] == ([resource] if resource else [])
+    assert vr.extra_grants([("rendered", doc)]) == []
 
 
 def test_alarms_scoped_by_prefix_when_given(t):

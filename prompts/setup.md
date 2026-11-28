@@ -51,7 +51,8 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    when my log groups have no narrow common prefix, e.g. /ecs/qc/* and /aws/lambda/qc-*: never
    widen them to a prefix such as /* that also matches the other environment; init prints the
    set), alarms to a name prefix (AlarmNamePrefix on the role, --alarm-prefix for init) or no
-   alarms at all.
+   alarms at all (ReadAlarms=false on the role, --no-alarms for init: the role then cannot list
+   any alarm).
    Check for an existing GitHub OIDC provider (aws iam list-open-id-connect-providers) and set
    CreateOIDCProvider=false ExistingOIDCProviderArn=<its ARN> when there is one (init does this
    check too when my AWS credentials are available), else CreateOIDCProvider=true. If I already
@@ -62,12 +63,16 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    include_claim_keys: stop and tell me the template's trust cannot match. After I name the AWS profile:
    aws cloudformation deploy --stack-name dawnfix-read --template-file SRC/infra/aws/dawnfix-read-role.yaml
      --capabilities CAPABILITY_NAMED_IAM --region <region> --parameter-overrides GitHubOrg=.. GitHubRepo=.. Branch=..
-     LogGroupPrefix=.. [LogGroupPrefix2=..] [AlarmNamePrefix=..] [SubjectPrefix=..] ...
+     LogGroupPrefix=.. [LogGroupPrefix2=..] [AlarmNamePrefix=.. | ReadAlarms=false] [SubjectPrefix=..] ...
    Read the RoleArn output (aws cloudformation describe-stacks ... --query "Stacks[0].Outputs").
    Verify (needs iam:SimulatePrincipalPolicy on my profile; the venv's python has boto3):
    "$HOME/.cache/dawnfix/venv/bin/python" SRC/infra/aws/verify_readonly.py <RoleArn> --log-group <group> --region <region>
-   [--outside-log-group <a production log group>, in a shared account] [--aws-profile <admin profile>]. Exit 0: go on. Anything else: show the flagged actions, refuse
-   the role, write its ARN nowhere. Then ask for log groups (offer aws logs describe-log-groups),
+   [--outside-log-group <a production log group>, in a shared account] [--aws-profile <admin profile>]
+   and the alarm scope the role was deployed with: --alarm-prefix <AlarmNamePrefix> (the reads
+   must reach alarms named <prefix>* and no other), --no-alarms (ReadAlarms=false), or neither
+   (every alarm; the report says "alarms: every alarm in the account"). init prints this command
+   with the flags filled in. Exit 0: go on. Anything else: show the flagged actions, refuse
+   the role, write its ARN nowhere. Never widen the role to make it pass. Then ask for log groups (offer aws logs describe-log-groups),
    whether to watch alarms, and an ALB glob like app/my-lb/* (or none).
 4. GCP: bash SRC/infra/gcp/setup-wif.sh --dry-run --branch <default branch> <PROJECT_ID> <owner/repo>.
    Check the printed commands: the only role granted is roles/logging.viewer. Anything else

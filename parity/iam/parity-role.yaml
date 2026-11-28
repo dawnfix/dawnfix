@@ -15,6 +15,8 @@ Metadata:
         Parameters: [CreateOIDCProvider, ExistingOIDCProviderArn]
       - Label: { default: "Role" }
         Parameters: [RoleName]
+      - Label: { default: "Sources that return plain environment values" }
+        Parameters: [IncludeLambdaEnv, IncludeEcsEnv]
 
 Parameters:
   GitHubOrg:
@@ -62,6 +64,23 @@ Parameters:
     Default: dawnfix-parity
     Description: Name of the role.
     AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+  IncludeLambdaEnv:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      lambda:ListFunctions returns every function's environment variables, values included, in
+      plain text (IAM cannot filter them out). Parity keeps names only, but the role can read
+      the values. false: no Lambda access; leave lambda out of .parity.yml (or skip: [lambda])
+      and check with verify_readonly.py --profile parity --no-lambda-env.
+  IncludeEcsEnv:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      ecs:DescribeTaskDefinition returns the containers' plain environment values too. false:
+      no ECS access (ListServices, DescribeServices, DescribeTaskDefinition); leave ecs out of
+      .parity.yml (or skip: [ecs]) and check with verify_readonly.py --profile parity --no-ecs-env.
 
 Rules:
   ExistingProviderGiven:
@@ -74,6 +93,8 @@ Conditions:
   CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
   HasEnvironment: !Not [!Equals [!Ref Environment, ""]]
   HasSubjectPrefix: !Not [!Equals [!Ref SubjectPrefix, ""]]
+  ReadsLambda: !Equals [!Ref IncludeLambdaEnv, "true"]
+  ReadsEcs: !Equals [!Ref IncludeEcsEnv, "true"]
 
 Resources:
   GitHubOIDCProvider:
@@ -113,7 +134,7 @@ Resources:
                     - "${Repo}:ref:refs/heads/${Branch}"
                     - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
       Policies:
-        # parity-read-only-policy.json, word for word (a test holds them equal).
+        # With the defaults: parity-read-only-policy.json, word for word (a test holds them equal).
         - PolicyName: dawnfix-parity-read-only
           PolicyDocument:
             Version: "2012-10-17"
@@ -124,12 +145,28 @@ Resources:
                   - ssm:DescribeParameters
                   - secretsmanager:ListSecrets
                   - secretsmanager:DescribeSecret
-                  - ecs:ListServices
-                  - ecs:DescribeServices
-                  - ecs:DescribeTaskDefinition
-                  - lambda:ListFunctions
                   - sts:GetCallerIdentity
                 Resource: "*"
+              # DescribeTaskDefinition returns plain container env values (IncludeEcsEnv=false drops it).
+              - !If
+                - ReadsEcs
+                - Sid: ParityEcs
+                  Effect: Allow
+                  Action:
+                    - ecs:ListServices
+                    - ecs:DescribeServices
+                    - ecs:DescribeTaskDefinition
+                  Resource: "*"
+                - !Ref AWS::NoValue
+              # ListFunctions returns plain Lambda env values (IncludeLambdaEnv=false drops it).
+              - !If
+                - ReadsLambda
+                - Sid: ParityLambda
+                  Effect: Allow
+                  Action:
+                    - lambda:ListFunctions
+                  Resource: "*"
+                - !Ref AWS::NoValue
               - Sid: ParityCloudTrailOptIn
                 Effect: Allow
                 Action:
