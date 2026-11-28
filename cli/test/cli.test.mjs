@@ -209,7 +209,9 @@ test('init: alb, alarm prefix, phi_mode, fix_prs_per_day and region reach the co
   // The local dry run uses the developer's own credentials; the CI dry run the role.
   assert.match(r.out, /dry run uses YOUR OWN\n {3}AWS credentials/);
   assert.match(r.out, new RegExp(`pip install --no-cache-dir "dawnfix==${VERSION.replace(/\./g, '\\.')}"`));
-  assert.match(r.out, /No matching distribution" for a release published minutes ago\? Wait a minute and run it again/);
+  // a fresh release can take minutes to reach pip's index: the retry loop, not "wait a minute"
+  assert.match(r.out, /A release can take a few minutes to reach pip's index: on "No matching distribution", retry up to 5 times, 30 s apart:/);
+  assert.match(r.out, new RegExp(`for i in 1 2 3 4 5; do ~/\\.cache/dawnfix/venv/bin/pip install --no-cache-dir "dawnfix==${VERSION.replace(/\./g, '\\.')}" && break; sleep 30; done`));
   assert.match(r.out, /dry_run=true {3}# in CI, with the read-only role/);
   assert.match(r.out, /put the same ARN in role: of \.dawnfix\.yml/);
   for (const [args, msg] of [
@@ -227,19 +229,22 @@ test('init: alb, alarm prefix, phi_mode, fix_prs_per_day and region reach the co
 test('the role\'s log group patterns: one per log group, never widened to "/*" for two families', () => {
   // A QC environment in an account shared with production: ECS and Lambda log groups.
   assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/ecs/qc/worker', '/aws/lambda/qc-billing']),
-    { patterns: ['/aws/lambda/qc-billing*', '/ecs/qc/api*', '/ecs/qc/worker*'], merged: false });
+    { patterns: ['/ecs/qc/api*', '/ecs/qc/worker*', '/aws/lambda/qc-billing*'], merged: false });
+  // in the configured order, not sorted: LogGroupPrefix is the first log group given
+  assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/aws/lambda/qc-billing']).patterns, ['/ecs/qc/api*', '/aws/lambda/qc-billing*']);
+  assert.deepEqual(logGroupPatterns(['/aws/lambda/qc-billing', '/ecs/qc/api']).patterns, ['/aws/lambda/qc-billing*', '/ecs/qc/api*']);
   // a group covered by another's pattern is dropped; a trailing * is taken as given
-  assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/ecs/qc/api-v2', '/aws/lambda/qc-*']).patterns, ['/aws/lambda/qc-*', '/ecs/qc/api*']);
+  assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/ecs/qc/api-v2', '/aws/lambda/qc-*']).patterns, ['/ecs/qc/api*', '/aws/lambda/qc-*']);
   assert.deepEqual(logGroupPatterns([]).patterns, ['*']);
   assert.deepEqual(logGroupPatterns(['has space']).patterns, ['*']);
   // past four, the closest two merge into their common prefix, and that is flagged
   const many = logGroupPatterns(['/ecs/qc/a', '/ecs/qc/b', '/aws/lambda/qc-x', '/aws/lambda/qc-y', '/aws/rds/qc/error']);
   assert.equal(many.merged, true);
   assert.equal(many.patterns.length, 4);
-  assert.deepEqual(many.patterns, ['/aws/lambda/qc-*', '/aws/rds/qc/error*', '/ecs/qc/a*', '/ecs/qc/b*']);
+  assert.deepEqual(many.patterns, ['/ecs/qc/a*', '/ecs/qc/b*', '/aws/lambda/qc-*', '/aws/rds/qc/error*']);
   const r = run(['init', '--dry-run', '--log-group', '/ecs/qc/api', '--log-group', '/ecs/qc/worker', '--log-group', '/aws/lambda/qc-billing', '--no-alarms'], { cwd: repo() });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /RoleName=dawnfix-read-shop-api LogGroupPrefix='\/aws\/lambda\/qc-billing\*' LogGroupPrefix2='\/ecs\/qc\/api\*' LogGroupPrefix3='\/ecs\/qc\/worker\*'\n/);
+  assert.match(r.out, /RoleName=dawnfix-read-shop-api LogGroupPrefix='\/ecs\/qc\/api\*' LogGroupPrefix2='\/ecs\/qc\/worker\*' LogGroupPrefix3='\/aws\/lambda\/qc-billing\*'\n/);
   assert.doesNotMatch(r.out, /LogGroupPrefix='\/\*'/);
   const six = run(['init', '--dry-run', '--no-alarms', ...['a1', 'a2', 'b1', 'b2', 'c1', 'd1'].flatMap((g) => ['--log-group', `/x/${g}`])], { cwd: repo() });
   assert.match(six.out, /More than 4 log group families: the closest were merged/);

@@ -44,6 +44,16 @@ Hard rules:
    CreateOIDCProvider=false ExistingOIDCProviderArn=<its ARN>. Show the documents and commands;
    I run them with an admin profile. One account for both environments: one role. Then ask me
    for the role ARNs (not secret).
+   Check each role before the workflow uses it, with my admin profile (not the role):
+   curl -fsSLO https://raw.githubusercontent.com/dawnfix/dawnfix/REF/infra/aws/verify_readonly.py
+   "$HOME/.cache/dawnfix-parity/bin/python" verify_readonly.py <RoleArn> --profile parity \
+     --expect-sub repo:OWNER/REPO:ref:refs/heads/<default branch> [--aws-profile <admin profile>]
+   (the sub_claim_prefix in place of repo:OWNER/REPO for the immutable subject, and
+   :environment:NAME if the role trusts an environment). It must print "read-only, OK": the role
+   grants exactly parity-read-only-policy.json, no value read (ssm:GetParameter*,
+   secretsmanager:GetSecretValue, kms:Decrypt, ...) and no write, and trusts only that sub.
+   If it says REFUSED or exits 2, stop and show me its report. Never widen a policy or loosen
+   the trust to make it pass.
 4. Write .github/workflows/dawnfix-parity.yml: the caller shown at the top of
    .github/workflows/parity.yml, pinned to the release: uses:
    dawnfix/dawnfix/.github/workflows/parity.yml@<SHA> # REF, where SHA is the commit of the tag REF

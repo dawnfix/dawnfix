@@ -176,6 +176,28 @@ needs `iam:SimulatePrincipalPolicy`, `iam:GetRole`, `iam:ListRolePolicies`,
 python infra/aws/verify_readonly.py arn:aws:iam::123456789012:role/fleet-read --profile fleet [--aws-profile admin]
 ```
 
+- `parity`: the Parity metadata role (`parity/iam/parity-role.yaml`). Required and the only
+  grants allowed: `ssm:DescribeParameters`, `secretsmanager:ListSecrets`,
+  `secretsmanager:DescribeSecret`, `ecs:ListServices`, `ecs:DescribeServices`,
+  `ecs:DescribeTaskDefinition`, `lambda:ListFunctions`, `sts:GetCallerIdentity`, and
+  `cloudtrail:LookupEvents` (the template's opt-in; reported, not fatal, when denied).
+- `receipt`: the Receipt role (`receipt/iam/receipt-role.yaml`): `ce:GetCostAndUsage` only.
+
+For both, every value read (`ssm:GetParameter*`, `secretsmanager:GetSecretValue`,
+`kms:Decrypt`, `lambda:GetFunction*`, ...) and every write must be denied, a wildcard grant fails
+the policy scan, and the trust must be GitHub OIDC only, with a `StringEquals` sub of the
+template's form: `repo:ORG/REPO` or the immutable `repo:ORG@ID/REPO@ID` (`SubjectPrefix`), then
+`:ref:refs/heads/BRANCH` or `:environment:NAME` (Parity), `:environment:NAME` (Receipt).
+`--expect-sub` requires one exact sub as well (`infra/tests/test_verify_readonly_parity_receipt.py`
+checks each template's role against its profile):
+
+```sh
+python infra/aws/verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-parity --profile parity \
+  --expect-sub repo:example-org/example-app:ref:refs/heads/main [--aws-profile admin]
+python infra/aws/verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-receipt --profile receipt \
+  --expect-sub repo:example-org/example-app:environment:dawnfix-receipt [--aws-profile admin]
+```
+
 An older `--profile <aws profile>` that is not a role profile name still works as
 `--aws-profile`, with a note on stderr.
 

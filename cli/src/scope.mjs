@@ -15,10 +15,10 @@ function commonPrefix(names) {
   return p;
 }
 
-/** Drops each pattern another one already covers; sorted, so the output is stable. */
+/** Drops each pattern another one already covers; keeps the configured order (log_groups: in .dawnfix.yml). */
 function dedupe(stems) {
-  const sorted = [...new Set(stems)].sort();
-  return sorted.filter((s) => !sorted.some((o) => o !== s && s.startsWith(o)));
+  const unique = [...new Set(stems)];
+  return unique.filter((s) => !unique.some((o) => o !== s && s.startsWith(o)));
 }
 
 /**
@@ -26,8 +26,9 @@ function dedupe(stems) {
  * is its own pattern (NAME*: the group and its streams), so /ecs/qc/api and
  * /aws/lambda/qc-billing stay two patterns instead of widening to "/*" (which, in an account
  * shared with production, reads production too). Only past four patterns are the closest two
- * merged into their common prefix, and `merged` says so. No log groups, or a name the
- * template cannot take: ["*"].
+ * merged into their common prefix, and `merged` says so. The patterns keep the order of the
+ * configured log groups (LogGroupPrefix is the first). No log groups, or a name the template
+ * cannot take: ["*"].
  */
 export function logGroupPatterns(logGroups = []) {
   const stems = logGroups.map((g) => String(g).replace(/\*$/, ''));
@@ -42,7 +43,8 @@ export function logGroupPatterns(logGroups = []) {
         if (!best || c.length > best.c.length) best = { i, j, c };
       }
     }
-    set = dedupe([...set.filter((_, k) => k !== best.i && k !== best.j), best.c]);
+    // The merged pattern takes the place of the first of the two, so the order stays the configured one.
+    set = dedupe(set.flatMap((s, k) => (k === best.i ? [best.c] : k === best.j ? [] : [s])));
     merged = true;
   }
   const patterns = set.map((s) => `${s}*`);

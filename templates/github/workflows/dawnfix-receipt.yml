@@ -23,7 +23,10 @@
 # Repository settings it relies on (Settings > Secrets and variables > Actions):
 #   environment dawnfix-receipt    the job runs in it, so the AWS role can trust exactly
 #                                    repo:OWNER/REPO:environment:dawnfix-receipt
-#                                    (receipt/iam/github-oidc-trust-policy.json)
+#                                    (receipt/iam/github-oidc-trust-policy.json), or on
+#                                    GitHub's immutable OIDC subject
+#                                    repo:OWNER@ORG_ID/REPO@REPO_ID:environment:dawnfix-receipt
+#                                    (SubjectPrefix of receipt/iam/receipt-role.yaml)
 #   vars.RECEIPT_ROLE_ARN            role with receipt/iam/receipt-ce-read-policy.json only:
 #                                    ce:GetCostAndUsage, nothing else
 #   vars.DAWNFIX_RECEIPT_SPEC        optional: what to pip install for the receipt CLI instead
@@ -79,7 +82,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job installs dawnfix==DAWNFIX_VERSION (core
 # and receipt) from PyPI. CORE_REF is the fallback: a tag or commit SHA to install from git.
 env:
-  DAWNFIX_VERSION: "0.5.2"
+  DAWNFIX_VERSION: "0.5.3"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
 
 jobs:

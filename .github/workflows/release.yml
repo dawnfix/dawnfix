@@ -9,7 +9,10 @@
 #
 # Order matters: the reusable workflows at @v0 install dawnfix==<their DAWNFIX_VERSION> from
 # PyPI and load prompts/ci/ from the tag v<DAWNFIX_VERSION>. So v0 moves only after both
-# packages are published; a failed publish leaves v0 on the previous release.
+# packages are published; a failed publish leaves v0 on the previous release. And only once
+# pip can see the release: PyPI's simple index (what pip reads) lags its JSON API by minutes,
+# so the job pip-index waits until `pip download --no-cache-dir dawnfix==X.Y.Z` succeeds;
+# callers on @v0 never point at a version pip cannot install yet.
 
 name: release
 
@@ -206,11 +209,46 @@ jobs:
           fi
           npm publish ./npm-dist/dawnfix-*.tgz --provenance --access public
 
+  # PyPI's simple index, which pip reads, can lag the upload (and the JSON API) by minutes.
+  # Wait until pip itself can fetch this release, so v0 never points at a version pip
+  # cannot install yet. Up to 20 tries, 30 s apart (10 minutes), then fail: v0 stays put.
+  pip-index:
+    name: wait for the release on pip's index
+    needs: pypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: pip download dawnfix==VERSION
+        env:
+          TAG: ${{ github.ref_name }}
+          TRIES: "20"
+          WAIT: "30"
+        run: |
+          want="dawnfix==${TAG#v}"
+          dest="$(mktemp -d)"
+          i=1
+          while ! python -m pip download --quiet --no-deps --no-cache-dir --dest "$dest" "$want"; do
+            if [ "$i" -ge "$TRIES" ]; then
+              echo "::error::$want is not on pip's index after $TRIES tries; v0 stays on the previous release"
+              exit 1
+            fi
+            echo "$want not on pip's index yet (try $i of $TRIES); again in ${WAIT}s"
+            i=$((i + 1))
+            sleep "$WAIT"
+          done
+          echo "$want is on pip's index (try $i)"
+
   # The reusable workflows are called as @v0: point it at this release, now that both
-  # packages it installs are published. Same major only (a v1.0.0 tag moves v1).
+  # packages it installs are published and pip can see the PyPI one. Same major only (a
+  # v1.0.0 tag moves v1).
   move-major-tag:
     name: move the major tag
-    needs: [pypi, npm]
+    needs: [pypi, npm, pip-index]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

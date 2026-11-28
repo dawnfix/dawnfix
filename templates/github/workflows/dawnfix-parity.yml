@@ -22,7 +22,10 @@
 #   vars.PARITY_LEFT                 environment name in .parity.yml; default dev
 #   vars.PARITY_RIGHT                environment name in .parity.yml; default prod
 #   vars.PARITY_LEFT_ROLE_ARN        read-only role in the left environment's account,
-#                                    trusting GitHub OIDC (parity/iam/)
+#                                    trusting GitHub OIDC (parity/iam/parity-role.yaml:
+#                                    repo:OWNER/REPO:ref:refs/heads/main, or with
+#                                    SubjectPrefix the immutable subject
+#                                    repo:OWNER@ORG_ID/REPO@REPO_ID:ref:refs/heads/main)
 #   vars.PARITY_RIGHT_ROLE_ARN       same for the right environment; unset = the left role
 #                                    reads both (one account)
 #   vars.PARITY_AWS_REGION           region for STS; default us-east-1 (.parity.yml sets each
@@ -79,7 +82,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job installs dawnfix==DAWNFIX_VERSION (core
 # and parity) from PyPI. CORE_REF is the fallback: a tag or commit SHA to install from git.
 env:
-  DAWNFIX_VERSION: "0.5.2"
+  DAWNFIX_VERSION: "0.5.3"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
 
 jobs:

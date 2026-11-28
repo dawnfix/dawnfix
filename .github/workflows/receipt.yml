@@ -33,7 +33,12 @@
 # @v0 is a moving tag that follows every 0.x release; use it only on purpose.
 #
 # The job runs in the environment dawnfix-receipt, so the AWS role can trust exactly
-# repo:OWNER/REPO:environment:dawnfix-receipt (receipt/iam/github-oidc-trust-policy.json).
+# repo:OWNER/REPO:environment:dawnfix-receipt (receipt/iam/github-oidc-trust-policy.json), or,
+# when the repository uses GitHub's immutable OIDC subject ("use_immutable_subject": true in
+# gh api repos/OWNER/REPO/actions/oidc/customization/sub), its sub_claim_prefix in place of
+# repo:OWNER/REPO: repo:OWNER@ORG_ID/REPO@REPO_ID:environment:dawnfix-receipt (SubjectPrefix
+# of receipt/iam/receipt-role.yaml). Check the role with infra/aws/verify_readonly.py
+# --profile receipt.
 # The copy-it-yourself form is templates/github/workflows/dawnfix-receipt.yml: the same job,
 # reading repository variables where this reads inputs.
 #
@@ -108,7 +113,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job installs dawnfix==DAWNFIX_VERSION (core
 # and receipt) from PyPI. CORE_REF is the fallback: a tag or commit SHA to install from git.
 env:
-  DAWNFIX_VERSION: "0.5.2"
+  DAWNFIX_VERSION: "0.5.3"
   CORE_REF: ${{ inputs.core-ref }}
 
 jobs:
