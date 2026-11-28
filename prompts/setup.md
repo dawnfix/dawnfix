@@ -127,7 +127,7 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    dawnfix tick --config .dawnfix.yml --state "$(mktemp -d)/state.json" --baseline --dry-run
    Show stdout verbatim as JSON: it is the only document that would ever be sent, and only with an
    Enterprise key. Point out it holds enums, counts, fingerprints and route templates only, and that
-   the repository's name (owner/name) and the run's ID go beside it in request headers, to file it
+   the repository's name (owner/name, or the full GitLab group path) and the run's ID go beside it in request headers, to file it
    under that repository in the workspace. Show the
    stderr summary line. Exit 1: report the source error codes, help fix credentials, stop here.
 10. On my yes: git switch -c dawnfix/setup, add .dawnfix.yml, the workflow and CODEOWNERS if

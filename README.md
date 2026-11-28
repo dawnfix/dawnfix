@@ -334,8 +334,8 @@ Dawnfix Enterprise is sold by contact: [dawnfix@sivakoza.ai](mailto:dawnfix@siva
 subscription, priced per organization (https://dawnfix.dev/pricing). With an Enterprise key
 in the `DAWNFIX_ENTERPRISE_KEY` secret, the workflows also send counts (never log text, service
 names, account or project ids, or values) to the hosted service, and with them the repository's
-name (owner/name) and the CI run's ID, in request headers (`X-Dawnfix-Repo`, `X-Dawnfix-Run`), to
-file the report under that repository in your workspace and link back to the run. Field by field: `core/schema/ingest.schema.json` and
+name (owner/name, or the full GitLab group path) and the CI run's ID, in request headers
+(`X-Dawnfix-Repo`, `X-Dawnfix-Run`), to file the report under that repository in your workspace and link back to the run. Field by field: `core/schema/ingest.schema.json` and
 https://dawnfix.dev/security. Without the key, each of those steps prints one line, such as
 "Hosted reporting (status page and digest) needs an Enterprise key.", sends nothing, and the
 run goes on.
