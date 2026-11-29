@@ -1,0 +1,157 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Dawnfix Parity metadata role for GitLab CI. Lets one gitlab.com project's dawnfix-parity job (on
+  one branch) list parameter, secret, ECS and Lambda metadata through GitLab OIDC (id_tokens). The
+  same permissions as parity-role.yaml (GitHub), word for word, except that the Lambda and ECS reads
+  (which return plain environment values) are off unless IncludeLambdaEnv / IncludeEcsEnv is true.
+  No value-reading action, no writes, no long-lived keys. Self-managed GitLab: see infra/aws/README.md.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: "GitLab project allowed to assume the role" }
+        Parameters: [ProjectPath, Branch]
+      - Label: { default: "GitLab OIDC provider (one per AWS account)" }
+        Parameters: [GitLabUrl, CreateOIDCProvider, ExistingOIDCProviderArn]
+      - Label: { default: "Role" }
+        Parameters: [RoleName]
+      - Label: { default: "Sources that return plain environment values" }
+        Parameters: [IncludeLambdaEnv, IncludeEcsEnv]
+
+Parameters:
+  GitLabUrl:
+    Type: String
+    Default: https://gitlab.com
+    AllowedValues: [https://gitlab.com]
+    Description: >-
+      The OIDC issuer and the token audience (the template's id_tokens aud is $CI_SERVER_URL).
+      Only gitlab.com here: IAM condition keys name the issuer host.
+  ProjectPath:
+    Type: String
+    Description: The project's full path, group/subgroup/project (CI_PROJECT_PATH).
+    AllowedPattern: "^[A-Za-z0-9_.][A-Za-z0-9_.-]*(/[A-Za-z0-9_.][A-Za-z0-9_.-]*){1,20}$"
+  Branch:
+    Type: String
+    Default: main
+    Description: The branch whose pipelines may assume the role (the schedule's ref, the default branch). Keep it protected.
+    AllowedPattern: "^[A-Za-z0-9_./-]{1,255}$"
+  CreateOIDCProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      An account holds one provider for gitlab.com (Dawnfix's own read role may have made it).
+      Choose false if it exists (aws iam list-open-id-connect-providers) and give its ARN below.
+  ExistingOIDCProviderArn:
+    Type: String
+    Default: ""
+    Description: "arn:aws:iam::<account>:oidc-provider/gitlab.com (only when CreateOIDCProvider is false)."
+  RoleName:
+    Type: String
+    Default: dawnfix-parity
+    Description: Name of the role.
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+  IncludeLambdaEnv:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      lambda:ListFunctions returns every function's environment variables, values included, in
+      plain text (IAM cannot filter them out). Parity keeps names only, but the role can read
+      the values. Off by default here: no Lambda access; leave lambda out of .parity.yml (or
+      skip: [lambda]) and check with verify_readonly.py --profile parity --no-lambda-env. true only
+      where whoever can run this pipeline may read those values.
+  IncludeEcsEnv:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      ecs:DescribeTaskDefinition returns the containers' plain environment values too. Off by
+      default here: no ECS access (ListServices, DescribeServices, DescribeTaskDefinition); leave ecs out of
+      .parity.yml (or skip: [ecs]) and check with verify_readonly.py --profile parity --no-ecs-env.
+
+Rules:
+  ExistingProviderGiven:
+    RuleCondition: !Equals [!Ref CreateOIDCProvider, "false"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ExistingOIDCProviderArn, ""]]
+        AssertDescription: ExistingOIDCProviderArn is required when CreateOIDCProvider is false.
+
+Conditions:
+  CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
+  ReadsLambda: !Equals [!Ref IncludeLambdaEnv, "true"]
+  ReadsEcs: !Equals [!Ref IncludeEcsEnv, "true"]
+
+Resources:
+  GitLabOIDCProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: !Ref GitLabUrl
+      ClientIdList: [!Ref GitLabUrl]
+
+  ParityRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Dawnfix Parity metadata reads (GitLab OIDC).
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: GitLabOIDCThisProjectAndBranchOnly
+            Effect: Allow
+            Principal:
+              Federated: !If [CreateProvider, !Ref GitLabOIDCProvider, !Ref ExistingOIDCProviderArn]
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                gitlab.com:aud: !Ref GitLabUrl
+                gitlab.com:sub: !Sub "project_path:${ProjectPath}:ref_type:branch:ref:${Branch}"
+      Policies:
+        # With the defaults: parity-read-only-policy.json, word for word (a test holds them equal).
+        - PolicyName: dawnfix-parity-read-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ParityMetadata
+                Effect: Allow
+                Action:
+                  - ssm:DescribeParameters
+                  - secretsmanager:ListSecrets
+                  - secretsmanager:DescribeSecret
+                  - sts:GetCallerIdentity
+                Resource: "*"
+              # DescribeTaskDefinition returns plain container env values (IncludeEcsEnv=false drops it).
+              - !If
+                - ReadsEcs
+                - Sid: ParityEcs
+                  Effect: Allow
+                  Action:
+                    - ecs:ListServices
+                    - ecs:DescribeServices
+                    - ecs:DescribeTaskDefinition
+                  Resource: "*"
+                - !Ref AWS::NoValue
+              # ListFunctions returns plain Lambda env values (IncludeLambdaEnv=false drops it).
+              - !If
+                - ReadsLambda
+                - Sid: ParityLambda
+                  Effect: Allow
+                  Action:
+                    - lambda:ListFunctions
+                  Resource: "*"
+                - !Ref AWS::NoValue
+              - Sid: ParityCloudTrailOptIn
+                Effect: Allow
+                Action:
+                  - cloudtrail:LookupEvents
+                Resource: "*"
+      Tags:
+        - Key: managed-by
+          Value: dawnfix
+
+Outputs:
+  RoleArn:
+    Description: The role ARN for PARITY_LEFT_ROLE_ARN / PARITY_RIGHT_ROLE_ARN (CI/CD or repository variables; not secret).
+    Value: !GetAtt ParityRole.Arn

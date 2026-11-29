@@ -19,7 +19,13 @@ value; `receipt`, receipt/iam/receipt-role.yaml, ce:GetCostAndUsage only). For `
 (ssm:GetParameter*, secretsmanager:GetSecretValue, kms:Decrypt, lambda:GetFunction*, ...)
 and every write must be denied, the trust must be GitHub OIDC only, and its sub must be the
 template's form: repo:ORG/REPO or the immutable repo:ORG@ID/REPO@ID (SubjectPrefix), then
-:ref:refs/heads/BRANCH or :environment:NAME for parity, :environment:NAME for receipt.
+:ref:refs/heads/BRANCH or :environment:NAME for parity, :environment:NAME for receipt. Parity
+also runs on GitLab CI and Bitbucket Pipelines, so its role may instead trust gitlab.com OIDC
+(parity-role-gitlab.yaml: aud and an exact StringEquals sub
+project_path:GROUP/PROJECT:ref_type:branch:ref:BRANCH) or one Bitbucket workspace's OIDC
+(parity-role-bitbucket.yaml: aud ari:cloud:bitbucket::workspace/UUID and a StringLike sub
+{REPO-UUID}:{ENV-UUID}:*, one deployment environment; the repository-wide {REPO-UUID}:* is
+refused), and nothing else.
 `--expect-sub` also requires that exact sub. `--no-lambda-env` / `--no-ecs-env` (parity): the
 role was deployed with IncludeLambdaEnv=false / IncludeEcsEnv=false, so lambda:ListFunctions /
 the ECS reads (DescribeTaskDefinition returns plain env values) must be DENIED instead of
@@ -66,6 +72,16 @@ from dataclasses import dataclass, field, replace
 
 ROLE_ARN = re.compile(r"^arn:(aws[a-z-]*):iam::(\d{12}):role/(?:[\w+=,.@-]+/)*([\w+=,.@-]+)$")
 GITHUB_OIDC = "token.actions.githubusercontent.com"
+GITLAB_OIDC = "gitlab.com"
+# Bitbucket's issuer is per workspace: api.bitbucket.org/2.0/workspaces/<ws>/pipelines-config/identity/oidc.
+BITBUCKET_OIDC = re.compile(r"^api\.bitbucket\.org/2\.0/workspaces/[A-Za-z0-9_.-]{1,100}/pipelines-config/identity/oidc$")
+GITLAB_SUB = re.compile(r"^project_path:[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.][A-Za-z0-9_.-]*){1,20}"
+                        r":ref_type:branch:ref:[A-Za-z0-9_./-]{1,255}$")
+_UUID = r"\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}"
+# Repository AND deployment environment: a repository-wide {REPO}:* would let any pipeline of the
+# repository (a branch's, a pull request's) assume the role.
+BITBUCKET_SUB = re.compile(rf"^{_UUID}:{_UUID}:\*$")
+BITBUCKET_AUD = re.compile(r"^ari:cloud:bitbucket::workspace/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 # What dawnfix-core actually calls (core/src/dawnfix_core/sources/aws.py). Must be allowed.
 REQUIRED_READ_ACTIONS = (
@@ -213,6 +229,8 @@ class RoleProfile:
     oidc_sub_form: str = ""
     # Actions scoped to alarm names (AlarmNamePrefix): checked on alarm ARNs, not only on "*".
     alarm_scoped: frozenset[str] = frozenset()
+    # With oidc_sub: the CI OIDC issuers the trust may name besides GitHub (gitlab, bitbucket).
+    other_oidc: tuple[str, ...] = ()
 
 
 ROLE_PROFILES: dict[str, RoleProfile] = {
@@ -224,7 +242,8 @@ ROLE_PROFILES: dict[str, RoleProfile] = {
     "parity": RoleProfile("parity", PARITY_REQUIRED_ACTIONS, PARITY_EXPECTED_ACTIONS, PARITY_WRITE_ACTIONS,
                           tuple(a.lower() for a in PARITY_REQUIRED_ACTIONS + PARITY_EXPECTED_ACTIONS), frozenset(),
                           oidc_sub=PARITY_SUB,
-                          oidc_sub_form="repo:ORG/REPO (or repo:ORG@ID/REPO@ID):ref:refs/heads/BRANCH or :environment:NAME"),
+                          oidc_sub_form="repo:ORG/REPO (or repo:ORG@ID/REPO@ID):ref:refs/heads/BRANCH or :environment:NAME",
+                          other_oidc=("gitlab", "bitbucket")),
     "receipt": RoleProfile("receipt", RECEIPT_REQUIRED_ACTIONS, (), RECEIPT_WRITE_ACTIONS,
                            tuple(a.lower() for a in RECEIPT_REQUIRED_ACTIONS), frozenset(),
                            oidc_sub=RECEIPT_SUB,
@@ -428,10 +447,53 @@ def extra_grants(docs: list[tuple[str, dict]], allowed_patterns=READ_ONLY_PATTER
     return found
 
 
+def _ci_issuer(federated: str, other_oidc) -> str:
+    """'gitlab' or 'bitbucket' when the provider ARN names that CI's OIDC issuer (and it is allowed), else ''."""
+    issuer = str(federated).split(":oidc-provider/", 1)[-1] if ":oidc-provider/" in str(federated) else ""
+    if "gitlab" in other_oidc and issuer == GITLAB_OIDC:
+        return "gitlab"
+    if "bitbucket" in other_oidc and BITBUCKET_OIDC.match(issuer):
+        return "bitbucket"
+    return ""
+
+
+def _ci_oidc_problems(kind: str, issuer: str, cond: dict, expect_sub: str | None) -> list[str]:
+    """GitLab: aud and one exact StringEquals sub of the template's form. Bitbucket: the
+    workspace audience (StringEquals) and a StringLike sub pinned to one repository."""
+    keys: dict = {}
+    for op, kv in cond.items():
+        for k, v in kv.items():
+            keys.setdefault(k, []).append((op, _as_list(v)))
+    name = "GitLab" if kind == "gitlab" else "Bitbucket"
+    problems = []
+    auds = keys.get(f"{issuer}:aud")
+    if not auds:
+        problems.append(f"{name} OIDC trust without an aud condition")
+    elif kind == "bitbucket" and any(op != "StringEquals" or not all(BITBUCKET_AUD.match(str(v)) for v in vs) for op, vs in auds):
+        problems.append(f"{name} OIDC aud is not one workspace's audience (ari:cloud:bitbucket::workspace/UUID)")
+    subs = keys.get(f"{issuer}:sub")
+    if not subs:
+        problems.append(f"{name} OIDC trust without a sub condition: any {'project' if kind == 'gitlab' else 'repository'} could assume it")
+        return problems
+    for op, values in subs:
+        for v in values:
+            if kind == "gitlab":
+                ok = op == "StringEquals" and GITLAB_SUB.match(str(v))
+                form = "project_path:GROUP/PROJECT:ref_type:branch:ref:BRANCH (StringEquals)"
+            else:
+                ok = op == "StringLike" and BITBUCKET_SUB.match(str(v))
+                form = "{REPO-UUID}:{ENV-UUID}:* (StringLike; one deployment environment, never the whole repository)"
+            if not ok:
+                problems.append(f"sub condition {v!r} ({op}) is not the template's exact form, {form}")
+            elif expect_sub is not None and str(v) != expect_sub:
+                problems.append(f"sub condition {v!r} is not the expected {expect_sub!r}")
+    return problems
+
+
 def trust_problems(trust: dict, external_id_required: bool = False, oidc_sub: re.Pattern | None = None,
-                   oidc_sub_form: str = "", expect_sub: str | None = None) -> list[str]:
-    """With oidc_sub: the role must trust GitHub OIDC only, with StringEquals subs that match
-    it (and equal expect_sub when given)."""
+                   oidc_sub_form: str = "", expect_sub: str | None = None, other_oidc=()) -> list[str]:
+    """With oidc_sub: the role must trust GitHub OIDC only (or, with other_oidc, GitLab or
+    Bitbucket OIDC), with subs of the template's form (and equal to expect_sub when given)."""
     problems = []
     oidc_statements = 0
     for st in _as_list(trust.get("Statement")):
@@ -444,8 +506,16 @@ def trust_problems(trust: dict, external_id_required: bool = False, oidc_sub: re
         if oidc_sub is not None:
             feds = _as_list(principal.get("Federated")) if isinstance(principal, dict) else []
             others = [k for k in principal if k != "Federated"] if isinstance(principal, dict) else [principal]
+            ci = {_ci_issuer(f, other_oidc) for f in feds}
+            if not others and len(feds) == 1 and ci - {""}:
+                (kind,) = ci
+                oidc_statements += 1
+                problems += _ci_oidc_problems(kind, str(feds[0]).split(":oidc-provider/", 1)[1],
+                                              st.get("Condition") or {}, expect_sub)
+                continue
             if others or not feds or any(not str(f).endswith(f"oidc-provider/{GITHUB_OIDC}") for f in feds):
-                problems.append("trust policy allows a principal other than GitHub OIDC: "
+                problems.append("trust policy allows a principal other than "
+                                + ("GitHub, GitLab or Bitbucket OIDC" if other_oidc else "GitHub OIDC") + ": "
                                 + json.dumps(principal, sort_keys=True))
                 continue
         if external_id_required and isinstance(principal, dict) and principal.get("AWS"):
@@ -479,7 +549,7 @@ def trust_problems(trust: dict, external_id_required: bool = False, oidc_sub: re
                 elif expect_sub is not None and str(v) != expect_sub:
                     problems.append(f"sub condition {v!r} is not the expected {expect_sub!r}")
     if oidc_sub is not None and not oidc_statements:
-        problems.append("trust policy does not trust GitHub OIDC")
+        problems.append("trust policy does not trust " + ("GitHub, GitLab or Bitbucket OIDC" if other_oidc else "GitHub OIDC"))
     return problems
 
 
@@ -545,7 +615,7 @@ def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
     role = iam.get_role(RoleName=role_name)["Role"]
     report.trust_problems = trust_problems(_doc(role.get("AssumeRolePolicyDocument") or {}),
                                            profile.external_id_required, profile.oidc_sub, profile.oidc_sub_form,
-                                           expect_sub)
+                                           expect_sub, profile.other_oidc)
     return report
 
 
@@ -669,8 +739,9 @@ def main(argv=None, iam=None) -> int:
                         "(the agency board's per-client read role), parity (parity/iam/parity-role.yaml) "
                         "or receipt (receipt/iam/receipt-role.yaml)")
     p.add_argument("--expect-sub", metavar="SUB",
-                   help="the exact GitHub OIDC sub the trust must allow, e.g. "
-                        "repo:ORG/REPO:environment:dawnfix-receipt (or repo:ORG@ID/REPO@ID:...)")
+                   help="the exact OIDC sub the trust must allow, e.g. "
+                        "repo:ORG/REPO:environment:dawnfix-receipt (or repo:ORG@ID/REPO@ID:...); for parity also "
+                        "project_path:GROUP/PROJECT:ref_type:branch:ref:main (GitLab) or {REPO-UUID}:{ENV-UUID}:* (Bitbucket)")
     p.add_argument("--alarm-prefix", metavar="PREFIX",
                    help="dawnfix role deployed with AlarmNamePrefix=PREFIX: DescribeAlarms must be allowed on "
                         "alarms named PREFIX* and denied on others")

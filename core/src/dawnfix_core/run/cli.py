@@ -12,7 +12,7 @@ from .gitsafe import GitError
 from .hosts import HostError, adapter_for
 from .publish import PublishError, Refused, run_publish
 from .read import FIXTURE, fixture_sources, run_read
-from .report import run_report
+from .report import run_report, run_tool_report
 from .scrub import say
 from .stages import HOST_TOKEN, StageError, check_stage_env, register_secrets
 from .web import Http
@@ -59,6 +59,8 @@ def parser() -> argparse.ArgumentParser:
     e.add_argument("--pr-state", choices=["merged", "closed"], help="a dawnfix PR was merged or closed")
     e.add_argument("--branch", default="", help="with --pr-state: its head branch, dawnfix/<fingerprint>")
     e.add_argument("--pr-url", default="", help="with --pr-state: its URL")
+    e.add_argument("--parity", help="Parity's ingest document (parity check --ingest-out): POST /v1/parity")
+    e.add_argument("--flare", help="Flare's ingest document (flare --ingest-out): POST /v1/flare")
     sub.add_parser("context", help="print the detected CI context (no secrets)")
     return p
 
@@ -104,6 +106,11 @@ def main(argv=None, *, env=None, http=None, sources=None, push_env=None) -> int:
             return run_publish(checkout=Path(args.dir), artifact=Path(args.artifact), findings_path=Path(args.findings),
                                out_dir=Path(args.out), host=host, token=token, push_env=push_env,
                                autonomy=env.get("DAWNFIX_AUTONOMY", ""), isolation=args.isolation)
+        if args.parity or args.flare:
+            if args.ingest or args.opened or args.pr_state:
+                raise StageError("--parity and --flare are sent on their own, without --ingest, --opened or --pr-state")
+            kind, doc = ("parity", args.parity) if args.parity else ("flare", args.flare)
+            return run_tool_report(kind, Path(doc), env=env, ctx=ctx, http=http)
         return run_report(env=env, ctx=ctx, http=http, ingest=Path(args.ingest) if args.ingest else None,
                           opened=Path(args.opened) if args.opened else None, pr_state=args.pr_state or "",
                           branch=args.branch, pr_url=args.pr_url)

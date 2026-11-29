@@ -16,6 +16,10 @@ import { detectCommands, detectRepo } from './repo.mjs';
 import { scopeOverrides, sharedAccountNote, verifyLines } from './scope.mjs';
 import { checkTarget, safeWrite, UnsafePath } from './safe-write.mjs';
 import { validate } from './schema.mjs';
+import {
+  bitbucketBlock, bitbucketHas, combineBitbucket, flareNextSteps, githubToolFile, gitlabHas, gitlabIncludes, parityNextSteps,
+  parseTools, receiptNextSteps, RECEIPT_SOON, renderGithubToolCaller, renderGitlabToolsCi, TOOLS,
+} from './tools.mjs';
 import { MAJOR_REF, RAW, REPO_URL, TAG, VERSION } from './version.mjs';
 
 export const INIT_HELP = `Usage: dawnfix init [options]
@@ -36,10 +40,21 @@ Bitbucket: bitbucket-pipelines.yml is the template of this release (a custom pip
 bitbucket-pipelines.yml is never changed (not even with --force): init writes .dawnfix.yml
 and prints the part to merge into it.
 
+Parity, Flare and Receipt (--tools): their CI setup beside Dawnfix's, or alone. GitHub: a
+caller of each reusable workflow. GitLab: one more include each (dawnfix-parity, dawnfix-flare
+jobs), pinned with its integrity. Bitbucket: one more custom pipeline each (dawnfix-parity,
+dawnfix-flare) in the same file. Receipt on GitLab and Bitbucket is coming soon.
+
 Options:
   --host github|gitlab|bitbucket
                              Where the repo and CI are (default github; gitlab or
                              bitbucket when origin is a GitLab or bitbucket.org remote)
+  --platform github|gitlab|bitbucket
+                             The same as --host
+  --tools LIST               What to set up, comma separated: ${TOOLS.join(', ')} (default
+                             dawnfix; asked in a terminal). E.g. --tools parity,flare
+  --parity-left ENV          Parity: the left environment of .parity.yml (default dev)
+  --parity-right ENV         Parity: the right environment of .parity.yml (default prod)
   --cloud aws|gcp            Where the logs are (asked if missing; default aws)
   --aws-region REGION        Region of the log groups (default us-east-1)
   --log-group NAME           CloudWatch log group to watch (repeatable). The role's log group
@@ -86,6 +101,10 @@ credentials, which picks CreateOIDCProvider or ExistingOIDCProviderArn for the r
 
 const OPTIONS = {
   host: { type: 'string' },
+  platform: { type: 'string' },
+  tools: { type: 'string' },
+  'parity-left': { type: 'string' },
+  'parity-right': { type: 'string' },
   cloud: { type: 'string' },
   'aws-region': { type: 'string' },
   'log-group': { type: 'string', multiple: true },
@@ -267,8 +286,11 @@ export async function init(argv, io) {
   }
   const repo = detectRepo(v.dir || io.cwd);
   if (!repo) return fail(io, 'not inside a git repository: run it at the root of the repo Dawnfix should watch');
-  const host = v.host || (repo.gitlab ? 'gitlab' : repo.bitbucket ? 'bitbucket' : 'github');
+  if (v.host && v.platform && v.host !== v.platform) return fail(io, `--host ${q(v.host)} and --platform ${q(v.platform)} differ; give one`);
+  const host = v.host || v.platform || (repo.gitlab ? 'gitlab' : repo.bitbucket ? 'bitbucket' : 'github');
   if (!['github', 'gitlab', 'bitbucket'].includes(host)) return fail(io, `--host must be github, gitlab or bitbucket, not ${q(host)}`);
+  const envName = /^[A-Za-z0-9_.-]{1,64}$/;
+  for (const k of ['parity-left', 'parity-right']) if (v[k] !== undefined && !envName.test(v[k])) return fail(io, `--${k} must be an environment name of .parity.yml, not ${q(v[k])}`);
   const gitlab = host === 'gitlab';
   const bitbucket = host === 'bitbucket';
   if (gitlab && v.ref) return fail(io, `--ref is for GitHub; on GitLab the include is pinned to ${TAG} with its integrity hash`);
@@ -286,89 +308,115 @@ export async function init(argv, io) {
     return answer || dflt;
   };
   try {
+    const tools = parseTools(v.tools ?? await prompt(`What to set up (${TOOLS.join(', ')}; comma separated)`, 'dawnfix'));
+    if (!tools) return fail(io, `--tools takes a comma list of ${TOOLS.join(', ')}, not ${q(v.tools)}`);
+    if (tools.includes('receipt') && host !== 'github') return fail(io, RECEIPT_SOON);
+    const main = tools.includes('dawnfix');
+    const extra = tools.filter((t) => t !== 'dawnfix');
     const guess = detectCommands(repo.root);
     const a = { host, ref: v.ref || '', enterprise: Boolean(v.enterprise), schedule: v.schedule || '17 * * * *' };
-    a.phiMode = Boolean(v['phi-mode']);
-    a.fixPrsPerDay = v['fix-prs-per-day'] === undefined ? 3 : Number(v['fix-prs-per-day']);
-    if (!Number.isInteger(a.fixPrsPerDay) || a.fixPrsPerDay < 1) return fail(io, `--fix-prs-per-day must be a whole number of 1 or more, not ${q(v['fix-prs-per-day'])}`);
-    a.cloud = v.cloud || (v['gcp-project'] ? 'gcp' : await prompt('Where are the logs: aws or gcp', 'aws'));
-    if (!['aws', 'gcp'].includes(a.cloud)) return fail(io, `--cloud must be aws or gcp, not ${q(a.cloud)}`);
-    a.logGroups = [];
-    if (a.cloud === 'aws') {
-      a.awsRegion = v['aws-region'] || (await prompt('AWS region of the log groups', 'us-east-1'));
-      a.logGroups = v['log-group'] || (await prompt('CloudWatch log groups to watch, comma separated (blank: alarms only)', ''))
-        .split(',').map((s) => s.trim()).filter(Boolean);
-      a.alb = v.alb || '';
-      a.alarmPrefix = v['alarm-prefix'] || '';
-      a.alarms = v['no-alarms'] ? false : v.alarms ?? (a.alarmPrefix || (a.logGroups.length === 0 && !a.alb) ? true
-        : (await prompt('Also report alarms in ALARM (y/n)', 'n')).startsWith('y'));
-      if (a.alarms && !a.alarmPrefix && !v['alarm-prefix']) {
-        a.alarmPrefix = await prompt('Only alarms whose name starts with (blank: every alarm in the account)', '');
-      }
-      if (v['no-alarms'] && v['alarm-prefix']) return fail(io, '--alarm-prefix and --no-alarms contradict each other');
-      if (a.alarms && !a.alarmPrefix) {
-        io.stderr('dawnfix init: alarms on without --alarm-prefix reads every alarm in ALARM in the AWS account; '
-          + 'in an account shared with other environments use --alarm-prefix or --no-alarms\n');
-      }
-      a.awsRoleArn = v['aws-role-arn'] || (await prompt('Read-only role ARN, if it exists (blank: set it up next)', ''));
-      // Does the account already hold this host's OIDC provider? (read-only, the user's own credentials)
-      a.oidcProvider = oidcProvider(gitlab ? GITLAB_ISSUER : bitbucket ? bitbucketIssuer(repo.bitbucket?.workspace || 'WORKSPACE') : GITHUB_ISSUER,
-        { env: io.env, cwd: repo.root });
-      if (host === 'github') {
-        a.subjectPrefix = v['subject-prefix'] || '';
-        if (a.subjectPrefix && !SUBJECT_PREFIX.test(a.subjectPrefix)) {
-          return fail(io, `--subject-prefix must be repo:OWNER@OWNER_ID/REPO@REPO_ID (the sub_claim_prefix GitHub reports), not ${q(a.subjectPrefix)}`);
+    a.parityLeft = v['parity-left'] || 'dev';
+    a.parityRight = v['parity-right'] || 'prod';
+    if (a.parityLeft === a.parityRight) return fail(io, '--parity-left and --parity-right must differ');
+    if (!tools.includes('parity') && (v['parity-left'] || v['parity-right'])) return fail(io, '--parity-left and --parity-right are for --tools parity');
+    if (main) {
+      a.phiMode = Boolean(v['phi-mode']);
+      a.fixPrsPerDay = v['fix-prs-per-day'] === undefined ? 3 : Number(v['fix-prs-per-day']);
+      if (!Number.isInteger(a.fixPrsPerDay) || a.fixPrsPerDay < 1) return fail(io, `--fix-prs-per-day must be a whole number of 1 or more, not ${q(v['fix-prs-per-day'])}`);
+      a.cloud = v.cloud || (v['gcp-project'] ? 'gcp' : await prompt('Where are the logs: aws or gcp', 'aws'));
+      if (!['aws', 'gcp'].includes(a.cloud)) return fail(io, `--cloud must be aws or gcp, not ${q(a.cloud)}`);
+      a.logGroups = [];
+      if (a.cloud === 'aws') {
+        a.awsRegion = v['aws-region'] || (await prompt('AWS region of the log groups', 'us-east-1'));
+        a.logGroups = v['log-group'] || (await prompt('CloudWatch log groups to watch, comma separated (blank: alarms only)', ''))
+          .split(',').map((s) => s.trim()).filter(Boolean);
+        a.alb = v.alb || '';
+        a.alarmPrefix = v['alarm-prefix'] || '';
+        a.alarms = v['no-alarms'] ? false : v.alarms ?? (a.alarmPrefix || (a.logGroups.length === 0 && !a.alb) ? true
+          : (await prompt('Also report alarms in ALARM (y/n)', 'n')).startsWith('y'));
+        if (a.alarms && !a.alarmPrefix && !v['alarm-prefix']) {
+          a.alarmPrefix = await prompt('Only alarms whose name starts with (blank: every alarm in the account)', '');
         }
-        if (!a.subjectPrefix) {
-          const s = oidcSubject(repo.slug, { cwd: repo.root, env: io.env });
-          a.subjectKind = s.kind;
-          if (s.kind === 'immutable') a.subjectPrefix = s.prefix;
-          if (s.kind === 'custom') {
-            io.stderr(`dawnfix init: ${repo.slug} customizes its OIDC subject (claims ${s.keys.join(', ')}); the role template trusts `
-              + 'repo:OWNER/REPO:... or the immutable repo:OWNER@ID/REPO@ID:... form only, so write the trust condition by hand\n');
+        if (v['no-alarms'] && v['alarm-prefix']) return fail(io, '--alarm-prefix and --no-alarms contradict each other');
+        if (a.alarms && !a.alarmPrefix) {
+          io.stderr('dawnfix init: alarms on without --alarm-prefix reads every alarm in ALARM in the AWS account; '
+            + 'in an account shared with other environments use --alarm-prefix or --no-alarms\n');
+        }
+        a.awsRoleArn = v['aws-role-arn'] || (await prompt('Read-only role ARN, if it exists (blank: set it up next)', ''));
+        // Does the account already hold this host's OIDC provider? (read-only, the user's own credentials)
+        a.oidcProvider = oidcProvider(gitlab ? GITLAB_ISSUER : bitbucket ? bitbucketIssuer(repo.bitbucket?.workspace || 'WORKSPACE') : GITHUB_ISSUER,
+          { env: io.env, cwd: repo.root });
+        if (host === 'github') {
+          a.subjectPrefix = v['subject-prefix'] || '';
+          if (a.subjectPrefix && !SUBJECT_PREFIX.test(a.subjectPrefix)) {
+            return fail(io, `--subject-prefix must be repo:OWNER@OWNER_ID/REPO@REPO_ID (the sub_claim_prefix GitHub reports), not ${q(a.subjectPrefix)}`);
           }
-        } else a.subjectKind = 'immutable';
+          if (!a.subjectPrefix) {
+            const s = oidcSubject(repo.slug, { cwd: repo.root, env: io.env });
+            a.subjectKind = s.kind;
+            if (s.kind === 'immutable') a.subjectPrefix = s.prefix;
+            if (s.kind === 'custom') {
+              io.stderr(`dawnfix init: ${repo.slug} customizes its OIDC subject (claims ${s.keys.join(', ')}); the role template trusts `
+                + 'repo:OWNER/REPO:... or the immutable repo:OWNER@ID/REPO@ID:... form only, so write the trust condition by hand\n');
+            }
+          } else a.subjectKind = 'immutable';
+        }
+      } else if (v['alarm-prefix'] || v.alb || v['subject-prefix']) {
+        return fail(io, '--alarm-prefix, --alb and --subject-prefix are for AWS');
+      } else {
+        a.gcpProject = v['gcp-project'] || (await prompt('GCP project id', ''));
+        if (!a.gcpProject) return fail(io, '--gcp-project is required with --cloud gcp');
+        a.gcpWifProvider = v['gcp-wif-provider'] || (await prompt('Workload identity provider, if it exists (blank: set it up next)', ''));
       }
-    } else if (v['alarm-prefix'] || v.alb || v['subject-prefix']) {
-      return fail(io, '--alarm-prefix, --alb and --subject-prefix are for AWS');
-    } else {
-      a.gcpProject = v['gcp-project'] || (await prompt('GCP project id', ''));
-      if (!a.gcpProject) return fail(io, '--gcp-project is required with --cloud gcp');
-      a.gcpWifProvider = v['gcp-wif-provider'] || (await prompt('Workload identity provider, if it exists (blank: set it up next)', ''));
-    }
-    a.autonomy = v.autonomy || (bitbucket && !v['self-hosted-runner'] ? 'diagnose'
-      : await prompt('Autonomy: diagnose (issues only), plan or draft-pr', 'diagnose'));
-    if (!['diagnose', 'plan', 'draft-pr'].includes(a.autonomy)) return fail(io, `--autonomy must be diagnose, plan or draft-pr, not ${q(a.autonomy)}`);
-    if (bitbucket && a.autonomy !== 'diagnose' && !v['self-hosted-runner']) return fail(io, BB_FIX_REFUSED);
-    if (bitbucket && a.autonomy === 'diagnose') io.stderr(`dawnfix init: ${BB_DIAGNOSE_ONLY}\n`);
-    const fixes = a.autonomy !== 'diagnose';
-    a.testCommand = v['test-command'] ?? (fixes ? await prompt('Test command the fix agent may run', guess.test) : guess.test);
-    a.installCommand = v['install-command'] ?? (fixes ? await prompt('Install command before the fix agent runs', guess.install) : '');
-    a.nodeVersion = v['node-version'] || '';
-    if (a.nodeVersion && !/^[A-Za-z0-9.*^~=<>| /-]{1,40}$/.test(a.nodeVersion)) {
-      return fail(io, `--node-version must be a Node version such as 22, 22.11.0 or lts/*, not ${q(a.nodeVersion)}`);
-    }
-    if (a.nodeVersion && host !== 'github') return fail(io, '--node-version is for GitHub (the reusable workflow\'s node-version input)');
-    if (a.autonomy === 'draft-pr' && !a.testCommand) {
-      io.stderr('dawnfix init: draft-pr without a test command can only open issues (no failing test, no PR)\n');
-    }
-    if (a.awsRoleArn && !/^arn:aws[a-z-]*:iam::\d{1,12}:role\/[\w+=,.@/-]+$/.test(a.awsRoleArn)) {
-      return fail(io, `--aws-role-arn ${q(a.awsRoleArn)} is not an IAM role ARN`);
+      a.autonomy = v.autonomy || (bitbucket && !v['self-hosted-runner'] ? 'diagnose'
+        : await prompt('Autonomy: diagnose (issues only), plan or draft-pr', 'diagnose'));
+      if (!['diagnose', 'plan', 'draft-pr'].includes(a.autonomy)) return fail(io, `--autonomy must be diagnose, plan or draft-pr, not ${q(a.autonomy)}`);
+      if (bitbucket && a.autonomy !== 'diagnose' && !v['self-hosted-runner']) return fail(io, BB_FIX_REFUSED);
+      if (bitbucket && a.autonomy === 'diagnose') io.stderr(`dawnfix init: ${BB_DIAGNOSE_ONLY}\n`);
+      const fixes = a.autonomy !== 'diagnose';
+      a.testCommand = v['test-command'] ?? (fixes ? await prompt('Test command the fix agent may run', guess.test) : guess.test);
+      a.installCommand = v['install-command'] ?? (fixes ? await prompt('Install command before the fix agent runs', guess.install) : '');
+      a.nodeVersion = v['node-version'] || '';
+      if (a.nodeVersion && !/^[A-Za-z0-9.*^~=<>| /-]{1,40}$/.test(a.nodeVersion)) {
+        return fail(io, `--node-version must be a Node version such as 22, 22.11.0 or lts/*, not ${q(a.nodeVersion)}`);
+      }
+      if (a.nodeVersion && host !== 'github') return fail(io, '--node-version is for GitHub (the reusable workflow\'s node-version input)');
+      if (a.autonomy === 'draft-pr' && !a.testCommand) {
+        io.stderr('dawnfix init: draft-pr without a test command can only open issues (no failing test, no PR)\n');
+      }
+      if (a.awsRoleArn && !/^arn:aws[a-z-]*:iam::\d{1,12}:role\/[\w+=,.@/-]+$/.test(a.awsRoleArn)) {
+        return fail(io, `--aws-role-arn ${q(a.awsRoleArn)} is not an IAM role ARN`);
     }
     if (a.ref && !/^(v\d+(\.\d+){0,2}|[0-9a-f]{40})$/.test(a.ref)) return fail(io, `--ref must be a release tag (${TAG}, ${MAJOR_REF}) or a commit SHA, not ${q(a.ref)}`);
     if (a.ref && /^v\d+(\.\d+)?$/.test(a.ref)) {
       io.stderr(`dawnfix init: --ref ${a.ref} is a moving tag: every new release reaches this workflow (which gets id-token and your AI key) without a change in your repo\n`);
     }
+    }
+    if (a.ref && !/^(v\d+(\.\d+){0,2}|[0-9a-f]{40})$/.test(a.ref)) return fail(io, `--ref must be a release tag (${TAG}, ${MAJOR_REF}) or a commit SHA, not ${q(a.ref)}`);
     if (host === 'github' && !a.ref) a.releaseSha = releaseSha(io.env);
+    // Parity on GitLab or Bitbucket: does the account hold that CI's OIDC provider already?
+    if (tools.includes('parity') && host !== 'github') {
+      a.parityProvider = main && a.cloud === 'aws' ? a.oidcProvider
+        : oidcProvider(gitlab ? GITLAB_ISSUER : bitbucketIssuer(repo.bitbucket?.workspace || 'WORKSPACE'), { env: io.env, cwd: repo.root });
+    }
 
-    const config = renderConfig(a);
-    const errors = validate(CONFIG_SCHEMA, parseYaml(config));
-    if (errors.length) return fail(io, `these settings make an invalid .dawnfix.yml:\n${errors.map((e) => `  ${e.path}: ${e.message}`).join('\n')}`);
-    let files = [
-      ['.dawnfix.yml', config],
-      gitlab ? ['.gitlab-ci.yml', renderGitlabCi(a)]
-        : bitbucket ? [BB_FILE, BB_TEMPLATE] : ['.github/workflows/dawnfix.yml', renderCaller(a)],
-    ];
+    let files = [];
+    if (main) {
+      const config = renderConfig(a);
+      const errors = validate(CONFIG_SCHEMA, parseYaml(config));
+      if (errors.length) return fail(io, `these settings make an invalid .dawnfix.yml:\n${errors.map((e) => `  ${e.path}: ${e.message}`).join('\n')}`);
+      files.push(['.dawnfix.yml', config]);
+    }
+    if (gitlab) {
+      files.push(['.gitlab-ci.yml', main
+        ? renderGitlabCi(a).replace(includeSnippet(), `${extra.map((t) => `# Also Dawnfix ${t[0].toUpperCase()}${t.slice(1)}: its jobs run when DAWNFIX_${t.toUpperCase()} is true.\n`).join('')}${gitlabIncludes(tools)}`)
+        : renderGitlabToolsCi(tools)]);
+    } else if (bitbucket) {
+      files.push([BB_FILE, main && !extra.length ? BB_TEMPLATE : combineBitbucket(tools)]);
+    } else {
+      if (main) files.push(['.github/workflows/dawnfix.yml', renderCaller(a)]);
+      for (const t of extra) files.push([githubToolFile(t), renderGithubToolCaller(t, a, repo, callerRef(a))]);
+    }
     let exists;
     try {
       exists = files.filter(([p]) => checkTarget(repo.root, p).exists).map(([p]) => p);
@@ -383,7 +431,16 @@ export async function init(argv, io) {
       files = files.filter(([p]) => p !== '.gitlab-ci.yml');
       exists = exists.filter((p) => p !== '.gitlab-ci.yml');
       const current = readFileSync(join(repo.root, '.gitlab-ci.yml'), 'utf8');
-      ciNote = hasDawnfix(current)
+      if (extra.length) {
+        const missing = tools.filter((t) => !gitlabHas(current, t));
+        ciNote = missing.length
+          ? '.gitlab-ci.yml exists, so dawnfix does not change it (not even with --force). Paste these lines\n'
+            + 'into it (with a top-level include: already there, add the list items under it):\n\n'
+            + `${gitlabIncludes(missing)}\n`
+            + (tools.length > missing.length ? `Already there: ${tools.filter((t) => !missing.includes(t)).join(', ')} (left as it is).\n` : '')
+          : `.gitlab-ci.yml exists and already includes ${tools.join(', ')}; it is left as it is.\n`
+            + `To move them to ${TAG}, replace those includes with these lines:\n\n${gitlabIncludes(tools)}\n`;
+      } else ciNote = hasDawnfix(current)
         ? '.gitlab-ci.yml exists and already includes the Dawnfix template (or defines its jobs); it is left as it is.\n'
           + `To move it to ${TAG}, replace that include with these lines:\n\n${includeSnippet()}\n`
         : '.gitlab-ci.yml exists, so dawnfix does not change it (not even with --force). Paste these lines\n'
@@ -397,7 +454,14 @@ export async function init(argv, io) {
       files = files.filter(([p]) => p !== BB_FILE);
       exists = exists.filter((p) => p !== BB_FILE);
       const current = readFileSync(join(repo.root, BB_FILE), 'utf8');
-      ciNote = bbHasDawnfix(current)
+      if (extra.length) {
+        const missing = tools.filter((t) => (t === 'dawnfix' ? !bbHasDawnfix(current) : !bitbucketHas(current, t)));
+        ciNote = `${BB_FILE} exists, so dawnfix does not change it (not even with --force).`
+          + (missing.length ? ' Merge these lines into it:\n' : ` It already defines ${tools.join(', ')}.\n`)
+          + missing.map((t) => (t === 'dawnfix'
+            ? `\nDawnfix: the dawnfix-state cache and the four steps under your definitions: (caches: and steps:), and the\ncustom pipeline dawnfix under your pipelines: (custom:). Keep the YAML anchors.\n\n${bbSnippet()}`
+            : `\nDawnfix ${t[0].toUpperCase()}${t.slice(1)}: under your pipelines: (custom:), indented as here:\n\n${bitbucketBlock(t)}`)).join('');
+      } else ciNote = bbHasDawnfix(current)
         ? `${BB_FILE} exists and already defines the Dawnfix pipeline; it is left as it is.\n`
           + `To move it to ${TAG}, replace its Dawnfix steps and caches with these lines:\n\n${bbSnippet()}\n`
         : `${BB_FILE} exists, so dawnfix does not change it (not even with --force). Merge these lines into it:\n`
@@ -406,8 +470,20 @@ export async function init(argv, io) {
           + `${bbSnippet()}\n`
           + 'Then set the deployment environments and variables below. The pipeline runs only from its schedule or by hand.\n';
     }
-    const steps = () => (gitlab ? gitlabNextSteps(a, repo, { wroteCi: !keepCi })
+    const mainSteps = () => (gitlab ? gitlabNextSteps(a, repo, { wroteCi: !keepCi })
       : bitbucket ? bitbucketNextSteps(a, repo, { wroteCi: !keepBb }) : nextSteps(a, repo));
+    const steps = () => {
+      let text = main ? mainSteps() : 'Next steps. You run these; dawnfix never asks for or stores a secret.\n';
+      for (const t of extra) {
+        const r = t === 'parity' ? parityNextSteps(host, a, repo, 1, io.env) : t === 'flare' ? flareNextSteps(host, a, repo, 1) : receiptNextSteps(a, repo, 1);
+        text += `\nDawnfix ${t[0].toUpperCase()}${t.slice(1)}:\n${r.lines.join('\n')}\n`;
+      }
+      if (!main && host !== 'github') {
+        const file = gitlab ? '.gitlab-ci.yml' : BB_FILE;
+        text += `\nCommit ${file} on a branch, open a ${gitlab ? 'merge' : 'pull'} request and merge it.\n`;
+      }
+      return text;
+    };
     const where = gitlab ? repo.gitlab?.path : bitbucket ? (repo.bitbucket && `${repo.bitbucket.workspace}/${repo.bitbucket.slug}`) : repo.slug;
 
     io.stdout(`Dawnfix ${VERSION} in ${where || repo.root}. ${v['dry-run'] ? 'Dry run: nothing is written.' : 'These files will be written:'}\n`);

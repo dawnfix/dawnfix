@@ -1,0 +1,182 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Dawnfix Parity metadata role for Bitbucket Pipelines. Lets one Bitbucket repository's dawnfix
+  parity step list parameter, secret, ECS and Lambda metadata through Bitbucket OIDC (oidc: true).
+  The same permissions as parity-role.yaml (GitHub), word for word, except that the Lambda and
+  ECS reads (which return plain environment values) are off unless IncludeLambdaEnv /
+  IncludeEcsEnv is true. No value-reading action, no
+  writes, no long-lived keys.
+
+# The trust: Bitbucket's OIDC token names no branch in `sub` ({repository uuid}[:{environment
+# uuid}]:{step uuid}), and IAM conditions on a custom OIDC provider can use only aud and sub. So
+# the role trusts ONE deployment environment, dawnfix-parity (the template's parity step runs in
+# it): EnvironmentUuid is required, and a repository-wide trust ({repository uuid}:*) is not
+# offered, because any pipeline of the repository, a branch's or a pull request's included, could
+# then assume a role that reads production configuration metadata. Restrict that environment to
+# your main branch (Repository settings > Deployments > dawnfix-parity > Deployment permissions,
+# a Bitbucket Premium setting). Without it (Free and Standard plans), anyone with write access
+# can run a branch pipeline in that environment: use the role only where everyone with write
+# access may read this metadata.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: "Bitbucket repository allowed to assume the role" }
+        Parameters: [Workspace, WorkspaceUuid, RepositoryUuid, EnvironmentUuid]
+      - Label: { default: "Bitbucket OIDC provider (one per workspace per AWS account)" }
+        Parameters: [CreateOIDCProvider, ExistingOIDCProviderArn]
+      - Label: { default: "Role" }
+        Parameters: [RoleName]
+      - Label: { default: "Sources that return plain environment values" }
+        Parameters: [IncludeLambdaEnv, IncludeEcsEnv]
+
+Parameters:
+  Workspace:
+    Type: String
+    Description: The workspace slug (BITBUCKET_WORKSPACE). Bitbucket's OIDC issuer is per workspace.
+    AllowedPattern: "^[A-Za-z0-9_.-]{1,100}$"
+  WorkspaceUuid:
+    Type: String
+    Description: >-
+      The workspace UUID without braces. The audience is ari:cloud:bitbucket::workspace/<this uuid>
+      (Repository settings > Pipelines > OpenID Connect shows it).
+    AllowedPattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  RepositoryUuid:
+    Type: String
+    Description: The repository UUID with its braces, e.g. {555a99ae-...} (BITBUCKET_REPO_UUID).
+    AllowedPattern: "^\\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\}$"
+  EnvironmentUuid:
+    Type: String
+    Description: >-
+      Required: the UUID, with its braces, of the deployment environment dawnfix-parity
+      (Repository settings > Deployments). Only steps in that environment may assume the role;
+      restrict the environment to the main branch (Deployment permissions).
+    AllowedPattern: "^\\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\}$"
+    ConstraintDescription: "the environment UUID with its braces, {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}"
+  CreateOIDCProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      An account holds one provider per Bitbucket workspace (Dawnfix's own read role may have made
+      it). Choose false if it exists and give its ARN below.
+  ExistingOIDCProviderArn:
+    Type: String
+    Default: ""
+    Description: "arn:aws:iam::<account>:oidc-provider/api.bitbucket.org/2.0/workspaces/<workspace>/pipelines-config/identity/oidc (only when CreateOIDCProvider is false)."
+  RoleName:
+    Type: String
+    Default: dawnfix-parity
+    Description: Name of the role.
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+  IncludeLambdaEnv:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      lambda:ListFunctions returns every function's environment variables, values included, in
+      plain text (IAM cannot filter them out). Parity keeps names only, but the role can read
+      the values. Off by default here: no Lambda access; leave lambda out of .parity.yml (or
+      skip: [lambda]) and check with verify_readonly.py --profile parity --no-lambda-env. true only
+      where whoever can run this pipeline may read those values.
+  IncludeEcsEnv:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      ecs:DescribeTaskDefinition returns the containers' plain environment values too. Off by
+      default here: no ECS access (ListServices, DescribeServices, DescribeTaskDefinition); leave ecs out of
+      .parity.yml (or skip: [ecs]) and check with verify_readonly.py --profile parity --no-ecs-env.
+
+Rules:
+  ExistingProviderGiven:
+    RuleCondition: !Equals [!Ref CreateOIDCProvider, "false"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ExistingOIDCProviderArn, ""]]
+        AssertDescription: ExistingOIDCProviderArn is required when CreateOIDCProvider is false.
+
+Conditions:
+  CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
+  ReadsLambda: !Equals [!Ref IncludeLambdaEnv, "true"]
+  ReadsEcs: !Equals [!Ref IncludeEcsEnv, "true"]
+
+Resources:
+  BitbucketOIDCProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: !Sub "https://api.bitbucket.org/2.0/workspaces/${Workspace}/pipelines-config/identity/oidc"
+      ClientIdList: [!Sub "ari:cloud:bitbucket::workspace/${WorkspaceUuid}"]
+      ThumbprintList: [a031c46782e6e6c662c2c87c76da9aa62ccabd8e]
+
+  ParityRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Dawnfix Parity metadata reads (Bitbucket OIDC).
+      MaxSessionDuration: 3600
+      # The condition keys name the per-workspace issuer: the trust policy is a JSON string.
+      AssumeRolePolicyDocument: !Sub
+        - |
+          {
+            "Version": "2012-10-17",
+            "Statement": [{
+              "Sid": "BitbucketOIDCThisRepositoryOnly",
+              "Effect": "Allow",
+              "Principal": {"Federated": "${ProviderArn}"},
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {"api.bitbucket.org/2.0/workspaces/${Workspace}/pipelines-config/identity/oidc:aud": "ari:cloud:bitbucket::workspace/${WorkspaceUuid}"},
+                "StringLike": {"api.bitbucket.org/2.0/workspaces/${Workspace}/pipelines-config/identity/oidc:sub": "${SubPattern}"}
+              }
+            }]
+          }
+        - ProviderArn: !If [CreateProvider, !Ref BitbucketOIDCProvider, !Ref ExistingOIDCProviderArn]
+          SubPattern: !Sub "${RepositoryUuid}:${EnvironmentUuid}:*"
+      Policies:
+        # With the defaults: parity-read-only-policy.json, word for word (a test holds them equal).
+        - PolicyName: dawnfix-parity-read-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ParityMetadata
+                Effect: Allow
+                Action:
+                  - ssm:DescribeParameters
+                  - secretsmanager:ListSecrets
+                  - secretsmanager:DescribeSecret
+                  - sts:GetCallerIdentity
+                Resource: "*"
+              # DescribeTaskDefinition returns plain container env values (IncludeEcsEnv=false drops it).
+              - !If
+                - ReadsEcs
+                - Sid: ParityEcs
+                  Effect: Allow
+                  Action:
+                    - ecs:ListServices
+                    - ecs:DescribeServices
+                    - ecs:DescribeTaskDefinition
+                  Resource: "*"
+                - !Ref AWS::NoValue
+              # ListFunctions returns plain Lambda env values (IncludeLambdaEnv=false drops it).
+              - !If
+                - ReadsLambda
+                - Sid: ParityLambda
+                  Effect: Allow
+                  Action:
+                    - lambda:ListFunctions
+                  Resource: "*"
+                - !Ref AWS::NoValue
+              - Sid: ParityCloudTrailOptIn
+                Effect: Allow
+                Action:
+                  - cloudtrail:LookupEvents
+                Resource: "*"
+      Tags:
+        - Key: managed-by
+          Value: dawnfix
+
+Outputs:
+  RoleArn:
+    Description: The role ARN for PARITY_LEFT_ROLE_ARN / PARITY_RIGHT_ROLE_ARN (CI/CD or repository variables; not secret).
+    Value: !GetAtt ParityRole.Arn

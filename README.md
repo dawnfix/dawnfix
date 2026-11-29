@@ -181,6 +181,25 @@ Hardening:
    To run it by hand: Build > Pipelines > Run pipeline with `DAWNFIX_RUN=true`, plus
    `DAWNFIX_DRY_RUN=true` or `DAWNFIX_BASELINE=true`.
 
+### Parity and Flare on GitLab CI
+
+Free, the same checks as on GitHub. `npx dawnfix init --host gitlab --tools parity,flare`
+adds one include per template, each pinned with its integrity, and prints the next steps.
+
+- Parity (`templates/gitlab/dawnfix-parity.gitlab-ci.yml`): `dawnfix-parity` holds the job's
+  OIDC token only and assumes one read-only role per environment
+  (`parity/iam/parity-role-gitlab.yaml`, your project on its default branch only) from the token
+  file; no AWS key is written. Variables, not secret: `PARITY_LEFT_ROLE_ARN`,
+  `PARITY_RIGHT_ROLE_ARN`, `PARITY_LEFT`, `PARITY_RIGHT`. A weekly schedule with
+  `DAWNFIX_PARITY=true`, and pushes to the default branch that change `.parity.yml`. Drift fails
+  the job; the names are in its artifact, `summary.md`.
+- Flare (`templates/gitlab/dawnfix-flare.gitlab-ci.yml`): `dawnfix-flare` holds
+  `FLARE_CLOUDFLARE_API_TOKEN` only (masked, protected, scoped to `dawnfix-flare`). A daily
+  schedule with `DAWNFIX_FLARE=true`. The table with the names goes to its artifact, not the log.
+- With an Enterprise key, `dawnfix-parity-report` and `dawnfix-flare-report` (environment
+  `dawnfix-report`, the same `DAWNFIX_ENTERPRISE_KEY`) send the counts. Receipt on GitLab is
+  coming soon.
+
 ## Bitbucket Pipelines
 
 **On Bitbucket Cloud, Dawnfix runs in diagnose mode only.** It reads your logs and files an
@@ -261,6 +280,25 @@ Hardening:
 5. **Schedule.** Repository settings > Pipelines > Schedules: your main branch, the custom
    pipeline `dawnfix`, hourly. To run it by hand: Pipelines > Run pipeline, custom: dawnfix,
    with `DAWNFIX_DRY_RUN=true` or `DAWNFIX_BASELINE=true`.
+
+### Parity and Flare on Bitbucket Pipelines
+
+Free, the same checks as on GitHub. `npx dawnfix init --host bitbucket --tools parity,flare`
+adds the custom pipelines `dawnfix-parity` and `dawnfix-flare` and prints the next steps.
+
+- Parity (`templates/bitbucket/bitbucket-pipelines-parity.yml`): the step `dawnfix parity` runs
+  with `oidc: true` in the deployment environment `dawnfix-parity`. Its role
+  (`parity/iam/parity-role-bitbucket.yaml`) trusts only steps in that environment
+  (`EnvironmentUuid` is required). Restrict the environment to your main branch (Deployment
+  permissions, Bitbucket Premium): without it, anyone with write access can run a branch
+  pipeline in it. Repository variables, not secret: `PARITY_LEFT_ROLE_ARN`,
+  `PARITY_RIGHT_ROLE_ARN`. A weekly schedule.
+- Flare (`templates/bitbucket/bitbucket-pipelines-flare.yml`): the step `dawnfix flare` runs in
+  the deployment environment `dawnfix-flare`, whose secured variables are
+  `FLARE_CLOUDFLARE_API_TOKEN` and, optional, `DAWNFIX_ENTERPRISE_KEY`. A daily schedule.
+  Secret-change tracking between runs is coming soon on Bitbucket; every other check runs.
+- Parity's `dawnfix-parity` environment holds the optional `DAWNFIX_ENTERPRISE_KEY` too. Receipt
+  on Bitbucket is coming soon.
 
 ## What it costs you
 

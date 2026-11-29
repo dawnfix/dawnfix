@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Dawnfix Flare for Bitbucket Pipelines (https://github.com/dawnfix/dawnfix): the read-only audit
+# of the Cloudflare account(s) your token sees, plus the wrangler files in this repository, and
+# (with an Enterprise key) the data behind the new-exposure email and the status page. The same
+# audit as the GitHub reusable workflow flare.yml. Bitbucket has no remote include: copy this file
+# to bitbucket-pipelines.yml, or merge its custom pipeline `dawnfix-flare` into yours
+# (`npx dawnfix init --host bitbucket --tools flare` does this).
+#
+# One custom pipeline, `dawnfix-flare`, run by a schedule (Repository settings > Pipelines >
+# Schedules: your main branch, pipeline custom: dawnfix-flare; daily). It never runs on a push.
+# One step, `dawnfix flare`, in the deployment environment dawnfix-flare, which holds its secrets:
+#   - runs the Flare CLI of this release (npm dawnfix@DAWNFIX_VERSION, an immutable version). The
+#     table with hostnames, script, zone and token names goes to its artifact (flare.txt,
+#     summary.md), not the log; the log gets the counts
+#   - with DAWNFIX_ENTERPRISE_KEY: the counts-only document (flare-ingest.json), printed in the log
+#     before it is sent, after the Cloudflare tokens are unset
+# Secret-change tracking between runs is coming soon on Bitbucket (its caches are write-once,
+# so each run starts a new secret-name baseline). Every other check runs.
+#
+# Variables: SECURED deployment variables of the environment dawnfix-flare (Repository settings >
+# Deployments), so no other step ever holds them:
+#   FLARE_CLOUDFLARE_API_TOKEN       read-only Cloudflare API token (flare/README.md, "Token")
+#   FLARE_CLOUDFLARE_API_TOKEN_2..5  optional, further accounts
+#   DAWNFIX_ENTERPRISE_KEY           optional, Enterprise only
+# Repository variable (not secret): FLARE_FAIL_ON, fail the step at/above this severity
+# (critical|high|medium|low|info); default never: the email is the alert.
+# Run it in a private repository: in a public one, pipeline artifacts and logs are public.
+
+pipelines:
+  custom:
+    dawnfix-flare:
+      - step:
+          name: dawnfix flare
+          image: node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6
+          deployment: dawnfix-flare
+          oidc: false
+          max-time: 15
+          script:
+            - |
+              export DAWNFIX_VERSION="0.6.0"
+              export npm_config_ignore_scripts=true npm_config_update_notifier=false npm_config_fund=false
+              out=.dawnfix-out/flare; mkdir -p "$out"
+              if [ -z "$FLARE_CLOUDFLARE_API_TOKEN$FLARE_CLOUDFLARE_API_TOKEN_2$FLARE_CLOUDFLARE_API_TOKEN_3$FLARE_CLOUDFLARE_API_TOKEN_4$FLARE_CLOUDFLARE_API_TOKEN_5" ]; then
+                echo "FLARE_CLOUDFLARE_API_TOKEN is not set (a secured variable of the deployment dawnfix-flare)"; exit 2
+              fi
+              set -- --token-env FLARE_CLOUDFLARE_API_TOKEN --token-env FLARE_CLOUDFLARE_API_TOKEN_2 \
+                --token-env FLARE_CLOUDFLARE_API_TOKEN_3 --token-env FLARE_CLOUDFLARE_API_TOKEN_4 \
+                --token-env FLARE_CLOUDFLARE_API_TOKEN_5 --state /tmp/dawnfix-flare-state.json \
+                --fail-on "${FLARE_FAIL_ON:-never}" --no-color \
+                --json "$out/flare.json" --summary "$out/summary.md" --ingest-out "$out/flare-ingest.json"
+              # This repository's wrangler files too, when it has any (matched to the deployed Workers).
+              if [ -n "$(find . \( -name node_modules -o -name '.?*' \) -prune -o \( -name wrangler.toml -o -name wrangler.json -o -name wrangler.jsonc \) -print | head -1)" ]; then
+                set -- "$@" --repos "$BITBUCKET_CLONE_DIR"
+              fi
+              # Exit 0 done, 1 a finding at/above FLARE_FAIL_ON: both write the counts. 2 usage or
+              # config error. The table on stdout holds names: it goes to the artifact, not the log.
+              code=0; npx --yes "dawnfix@$DAWNFIX_VERSION" flare "$@" > "$out/flare.txt" || code=$?
+              unset FLARE_CLOUDFLARE_API_TOKEN FLARE_CLOUDFLARE_API_TOKEN_2 FLARE_CLOUDFLARE_API_TOKEN_3 FLARE_CLOUDFLARE_API_TOKEN_4 FLARE_CLOUDFLARE_API_TOKEN_5
+              case "$code" in
+                0|1)
+                  node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=Object.entries(d.summary||{}).filter(([,n])=>n>0).map(([k,n])=>n+" "+k);console.log("flare: "+(s.length?s.join(", "):"no findings"))' "$out/flare-ingest.json"
+                  echo "flare: the names are in this step's artifact, $out/summary.md" ;;
+                *) echo "flare exited $code (2: usage or config error, see the line above)"; exit "$code" ;;
+              esac
+              # Without DAWNFIX_ENTERPRISE_KEY: one line, nothing sent.
+              if [ -n "$DAWNFIX_ENTERPRISE_KEY" ]; then
+                export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 python3-venv >/dev/null
+                python3 -m venv /opt/dawnfix
+                /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "${DAWNFIX_PIP_SPEC:-dawnfix==$DAWNFIX_VERSION}"
+                /opt/dawnfix/bin/dawnfix run report --flare "$out/flare-ingest.json"
+              else
+                echo "Hosted Flare history (status page and new-exposure email) needs an Enterprise key. Contact dawnfix@sivakoza.ai to get one."
+              fi
+              if [ "$code" = 1 ]; then echo "flare: a finding is at or above ${FLARE_FAIL_ON}"; exit 1; fi
+          artifacts:
+            - .dawnfix-out/flare/**

@@ -39,7 +39,7 @@
 # only when DAWNFIX_RUN is "true", so your other pipelines are untouched.
 
 variables:
-  DAWNFIX_VERSION: "0.5.9"
+  DAWNFIX_VERSION: "0.6.0"
   DAWNFIX_PIP_SPEC: ""          # default dawnfix==$DAWNFIX_VERSION (a wheel URL for a test build)
   DAWNFIX_AUTONOMY: ""          # overrides .dawnfix.yml: diagnose | plan | draft-pr
   DAWNFIX_AI_MODEL: ""          # default sonnet
