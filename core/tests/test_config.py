@@ -109,8 +109,23 @@ def test_resolved_has_what_the_workflow_reads():
                    limits={"fix_prs_per_day": 2}, report={"issues": "none"}))
     r = c.resolved()
     assert r["autonomy"] == "draft-pr" and r["schedule"] == "17 * * * *" and r["phi_mode"] is True
-    assert r["test"] == {"command": "npm test"}
+    assert r["test"] == {"command": "npm test", "network": [], "network_hosts": []} and r["fix_pr_runs_ci"] is False
     assert r["limits"]["fix_prs_per_day"] == 2 and r["limits"]["max_turns"] == 40
     assert r["limits"]["max_findings"] == 50
     assert r["report"] == {"issues": "none", "digest": []}
     assert r["sources"] == ["aws:us-east-1"]
+
+
+def test_test_network_is_opt_in_by_ecosystem():
+    assert parse(base()).sandbox_hosts() == []
+    c = parse(base(test={"command": "go test ./...", "network": ["go", "go"]}))
+    assert c.test_network == ["go"] and c.sandbox_hosts() == ["proxy.golang.org", "sum.golang.org"]
+    with pytest.raises(ConfigError, match="test.network"):
+        parse(base(test={"network": ["evil.example.com"]}))
+
+
+def test_fix_pr_runs_ci_defaults_to_false():
+    assert parse(base()).fix_pr_runs_ci is False
+    assert parse(base(fix_pr_runs_ci=True)).resolved()["fix_pr_runs_ci"] is True
+    with pytest.raises(ConfigError, match="fix_pr_runs_ci"):
+        parse(base(fix_pr_runs_ci="yes"))

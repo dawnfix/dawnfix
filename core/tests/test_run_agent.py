@@ -140,7 +140,7 @@ def test_fix_runs_claude_with_the_workflow_restrictions_and_captures_a_patch(set
     assert rec["prompt"].startswith("<!-- dawnfix:ci-prompt fix -->")
     assert "Findings file: .dawnfix-run/findings.json" in rec["prompt"]
     assert "Autonomy: draft-pr. Draft PRs left today: 2." in rec["prompt"] and "`npm test`" in rec["prompt"]
-    assert s["http"].calls[0]["url"].endswith("/prompts/ci/fix.md")
+    assert [c["url"] for c in s["http"].calls if c["url"].endswith("/prompts/ci/fix.md")]
     out = s["tmp"] / "out"
     patch = (out / "agent.patch").read_text()
     assert "+++ b/tests/users.test.js" in patch and "+++ b/src/users.js" in patch and ".dawnfix-run" not in patch
@@ -226,9 +226,13 @@ def test_instructions_must_be_the_pinned_prompt(setup, status, text, msg):
 def test_prompt_ref_and_pass_env(setup):
     from dawnfix_core import __version__
     assert agent.prompt_ref({}) == f"v{__version__}"
-    assert agent.prompt_ref({"DAWNFIX_CORE_REF": "abc123"}) == "abc123"
-    with pytest.raises(AgentError):
-        agent.prompt_ref({"DAWNFIX_CORE_REF": "v1; rm -rf /"})
+    sha = "a" * 40
+    assert agent.prompt_ref({"DAWNFIX_CORE_REF": sha}) == sha
+    assert agent.prompt_ref({"DAWNFIX_CORE_REF": "v0.7.0"}) == "v0.7.0"
+    # Security review L7: a branch, a PR ref or a short SHA could name an imposter commit.
+    for bad in ("v1; rm -rf /", "abc123", "main", "refs/pull/1/head", "v0", "v0.7"):
+        with pytest.raises(AgentError):
+            agent.prompt_ref({"DAWNFIX_CORE_REF": bad})
     with pytest.raises(AgentError, match="secrets never reach the agent"):
         agent.child_env({}, "k", "diagnose", pass_env=["MY_TOKEN"])
 
@@ -416,3 +420,74 @@ def test_no_result_is_a_failed_publish_not_a_quiet_one(tmp_path, capsys):
     assert plan_fix(tmp_path, tmp_path, {}, "", "draft-pr", None, 1, "u", tmp_path / "b", tmp_path) == ([], True)
     err = capsys.readouterr().err
     assert "error: the diagnose run wrote no result.json" in err and "error: the fix run wrote no result.json" in err
+
+
+# --- security review H2/H3: no network by default, scrubbed subprocess env, pinned CLI ---
+
+def test_the_fix_sandbox_has_no_network_unless_test_network_opts_in():
+    _, _, settings = agent.tools("fix", "npm test")
+    assert settings["sandbox"]["network"]["allowedDomains"] == []
+    assert settings["sandbox"]["network"]["strictAllowlist"] is True
+    _, _, settings = agent.tools("fix", "go test", ["proxy.golang.org", "sum.golang.org"])
+    assert settings["sandbox"]["network"]["allowedDomains"] == ["proxy.golang.org", "sum.golang.org"]
+    assert agent.SANDBOX["network"]["allowedDomains"] == []  # the module default is never changed
+
+
+def test_claude_code_scrubs_its_key_from_the_commands_it_runs():
+    env = agent.child_env({"PATH": "/usr/bin"}, "sk-ant-x", "diagnose")
+    assert env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
+
+
+def test_the_claude_code_lockfile_pins_every_package_with_its_integrity():
+    import json as _json
+    lock = _json.loads((agent.CLAUDE_CODE_LOCK / "package-lock.json").read_text())
+    pkgs = {k: v for k, v in lock["packages"].items() if k}
+    assert pkgs["node_modules/@anthropic-ai/claude-code"]["version"] == agent.CLAUDE_CODE_VERSION
+    for name, p in pkgs.items():
+        assert p["integrity"].startswith("sha512-"), name
+        assert p["resolved"].startswith("https://registry.npmjs.org/"), name
+
+
+def test_install_claude_code_runs_npm_ci_on_the_lockfile(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    npm = bindir / "npm"
+    npm.write_text("#!/bin/sh\necho \"$@\" > args.txt\nmkdir -p node_modules/.bin && touch node_modules/.bin/claude\n")
+    npm.chmod(0o755)
+    work = tmp_path / "w"
+    work.mkdir()
+    cmd = agent.install_claude_code(work, {"PATH": f"{bindir}:/usr/bin:/bin", "DAWNFIX_AI_API_KEY": "sk-ant-secret"})
+    assert cmd == [str(work / "claude-code" / "node_modules" / ".bin" / "claude")]
+    assert (work / "claude-code" / "args.txt").read_text().startswith("ci ")
+    assert (work / "claude-code" / "package-lock.json").read_bytes() == (agent.CLAUDE_CODE_LOCK / "package-lock.json").read_bytes()
+
+
+# --- security review H3: the instructions are fetched by commit and must match the pin ---
+
+@pytest.mark.real_pins
+def test_instructions_are_fetched_by_the_tags_commit_and_checked_against_the_pin():
+    import hashlib
+    from dawnfix_core.run import pins
+    text = "<!-- dawnfix:ci-prompt fix -->\n# real\n"
+    sha = "b" * 40
+    http = FakeHttp({("GET", "https://api.github.com/repos/dawnfix/dawnfix/commits/"): (200, sha),
+                     ("GET", f"https://raw.githubusercontent.com/dawnfix/dawnfix/{sha}/"): (200, text)})
+    orig = dict(pins.PROMPT_SHA256)
+    try:
+        pins.PROMPT_SHA256["fix"] = hashlib.sha256(text.encode()).hexdigest()
+        assert agent.load_instructions("fix", "v9.9.9", http) == text
+        pins.PROMPT_SHA256["fix"] = "0" * 64  # the tag was moved to other instructions
+        with pytest.raises(AgentError, match="pinned"):
+            agent.load_instructions("fix", "v9.9.9", http)
+    finally:
+        pins.PROMPT_SHA256.clear()
+        pins.PROMPT_SHA256.update(orig)
+
+
+@pytest.mark.real_pins
+def test_the_pins_match_the_prompts_of_this_tree():
+    import hashlib
+    from dawnfix_core.run.pins import PROMPT_SHA256
+    root = Path(__file__).resolve().parents[2]
+    for name in ("fix", "diagnose"):
+        assert PROMPT_SHA256[name] == hashlib.sha256((root / "prompts" / "ci" / f"{name}.md").read_bytes()).hexdigest()

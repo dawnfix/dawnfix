@@ -440,6 +440,12 @@ def run_publish(*, checkout: Path, artifact: Path, findings_path: Path, out_dir:
     host = GuardedHost(host, guard)
     # The config of the fresh checkout at the base commit, not anything the agent wrote.
     conf = cfg.load(str(config_path or checkout / ".dawnfix.yml"))
+    # GitHub (owner decision on security review H1): [skip ci] unless fix_pr_runs_ci, so the
+    # repo's CI does not run the agent's code with its secrets before a person read it. GitLab
+    # pushes with ci.skip and Bitbucket notes [skip ci] already.
+    commit_note = host.commit_note
+    if host.name == "github" and not conf.fix_pr_runs_ci:
+        commit_note = "[skip ci]"
     issues = conf.report["issues"]
     # Autonomy from this job (DAWNFIX_AUTONOMY) or the checkout's config, never from the
     # artifact: a process the agent left behind could have rewritten that.
@@ -464,7 +470,7 @@ def run_publish(*, checkout: Path, artifact: Path, findings_path: Path, out_dir:
             patch = artifact_patch(checkout, artifact, meta, isolation, Path(tmp))
             plan, failed = plan_fix(checkout, artifact, findings, meta.get("base_sha", ""), autonomy,
                                     conf.test_command, budget, run_url, bodies, Path(tmp), guard, patch=patch,
-                                    ci_config_paths=(host.ci_config_path(),), commit_note=host.commit_note)
+                                    ci_config_paths=(host.ci_config_path(),), commit_note=commit_note)
             opened, failed2 = publish_plan(checkout, plan, host, token, issues, guard, push_env)
             failed = failed or failed2
     (out_dir / "opened.json").write_text(json.dumps({"schema": "dawnfix.opened/1", "opened": opened}, indent=2) + "\n")

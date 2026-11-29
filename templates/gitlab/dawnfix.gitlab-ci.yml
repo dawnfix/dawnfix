@@ -1,10 +1,33 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# Settings that change what code runs are inputs, set by the file that includes this one
+# (code-reviewed), never CI/CD or pipeline variables: whoever may run a pipeline with variables
+# cannot swap the installed package or the install command in a job that holds your secrets.
+spec:
+  inputs:
+    install_command:
+      default: ""
+      description: "Installs your dependencies before the agent runs (fix modes), e.g. npm ci"
+    pass_env:
+      default: ""
+      description: "Names of non-secret variables the agent may see (e.g. a toolchain path)"
+    autonomy:
+      default: ""
+      description: "Overrides .dawnfix.yml: diagnose | plan | draft-pr"
+    pip_spec:
+      default: ""
+      description: "Test builds only: another pip spec instead of this release's hash-pinned requirements"
+---
 # Dawnfix for GitLab CI (https://github.com/dawnfix/dawnfix). Copy this file, or include it at a
 # pinned release tag with its hash (`npx dawnfix init --host gitlab` writes this for you):
 #
 #   include:
 #     - remote: https://raw.githubusercontent.com/dawnfix/dawnfix/v<VERSION>/templates/gitlab/dawnfix.gitlab-ci.yml
 #       integrity: sha256-<base64 SHA-256 of this file>
+#       inputs: { install_command: "npm ci" }   # optional, see spec: above
+#
+# Copying the file instead: keep it a separate file and include it with `include: local:`;
+# its spec: header makes it an include, not your main .gitlab-ci.yml.
 #
 # The hash: curl -fsSL <that URL> | openssl dgst -sha256 -binary | openssl base64 -A
 #
@@ -25,6 +48,12 @@
 #   DAWNFIX_HOST_TOKEN      scope dawnfix-publish   project access token: Developer, api + write_repository
 #   DAWNFIX_ENTERPRISE_KEY  scope dawnfix-report    optional, Enterprise only
 #   DAWNFIX_AWS_ROLE_ARN + DAWNFIX_AWS_REGION, or DAWNFIX_GCP_WIF_PROVIDER (not secret)
+# Settings > CI/CD > Variables > "Minimum role to use pipeline variables": set it to "No one
+# allowed" (or Owner). Pipeline variables cannot change the installed code or the install
+# command (inputs above), but they can still set DAWNFIX_RUN, the role ARN or the model.
+# Public projects: Settings > CI/CD > General pipelines > turn off "Public pipelines", or the
+# job artifacts (findings.json with redacted log samples, the code archive) are public; the
+# artifacts below are also limited to members with Developer access (artifacts: access).
 # Shared runners: supported; Claude Code's sandbox starts (bubblewrap, in the agent job).
 # Recommended: the runner feature flag FF_GIT_URLS_WITHOUT_TOKENS, and the project's job token
 # limited (Settings > CI/CD > Job token permissions). The agent job never clones (GIT_STRATEGY:
@@ -39,12 +68,8 @@
 # only when DAWNFIX_RUN is "true", so your other pipelines are untouched.
 
 variables:
-  DAWNFIX_VERSION: "0.6.1"
-  DAWNFIX_PIP_SPEC: ""          # default dawnfix==$DAWNFIX_VERSION (a wheel URL for a test build)
-  DAWNFIX_AUTONOMY: ""          # overrides .dawnfix.yml: diagnose | plan | draft-pr
+  DAWNFIX_VERSION: "0.7.0"
   DAWNFIX_AI_MODEL: ""          # default sonnet
-  DAWNFIX_INSTALL_COMMAND: ""   # installs your dependencies before the agent runs (fix modes)
-  DAWNFIX_PASS_ENV: ""          # names of non-secret variables the agent may see (e.g. a toolchain path)
   DAWNFIX_BASELINE: ""          # "true": record what is failing now, open nothing
   DAWNFIX_DRY_RUN: ""           # "true": print what would leave your cloud, send nothing
 
@@ -56,9 +81,34 @@ variables:
   extends: .dawnfix-rules
   image: python:3.12-slim-trixie@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
 
+# dawnfix and every dependency, each with its hash: templates/requirements/ci.txt (or
+# ci-gcp.txt) from the commit of the tag v<DAWNFIX_VERSION>, whose SHA-256 is pinned here at
+# release time (tools/pin-release.mjs). A moved tag or another file fails closed.
 .dawnfix-install: &dawnfix-install |
   python3 -m venv /opt/dawnfix
-  /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "${DAWNFIX_PIP_SPEC:-dawnfix==$DAWNFIX_VERSION}${DAWNFIX_PIP_EXTRA}"
+  if [ -n "$[[ inputs.pip_spec ]]" ]; then
+    echo "dawnfix: TEST BUILD: installing $[[ inputs.pip_spec ]] (the pip_spec input), not the hash-pinned release"
+    /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "$[[ inputs.pip_spec ]]${DAWNFIX_PIP_EXTRA}"
+  else
+    req=ci.txt want=bf2e22c7c86f5d5bfd60f21a3b33c12d51b8fd64bf4a78724cd8187797fbafec # pin: requirements
+    if [ -n "$DAWNFIX_PIP_EXTRA" ]; then req=ci-gcp.txt want=c6a8d3a5f72f80913050e48854b0ece71d9d1257a0ec6346b836b45a06340bee; fi # pin: requirements-gcp
+    python3 -c 'import hashlib, sys, urllib.request as u
+  tag, path, want, dest = sys.argv[1:5]
+  try:
+      req = u.Request("https://api.github.com/repos/dawnfix/dawnfix/commits/" + tag,
+                      headers={"Accept": "application/vnd.github.sha", "User-Agent": "dawnfix"})
+      sha = u.urlopen(req, timeout=20).read().decode().strip()
+  except Exception:
+      sha = ""
+  ref = sha if len(sha) == 40 else tag
+  data = u.urlopen("https://raw.githubusercontent.com/dawnfix/dawnfix/%s/%s" % (ref, path), timeout=60).read()
+  got = hashlib.sha256(data).hexdigest()
+  if got != want:
+      sys.exit("dawnfix: %s at %s has SHA-256 %s, not the pinned %s; nothing runs" % (path, ref, got, want))
+  open(dest, "wb").write(data)
+  print("dawnfix: %s at %s, sha256 as pinned" % (path, ref))' "v$DAWNFIX_VERSION" "templates/requirements/$req" "$want" /tmp/dawnfix-requirements.txt
+    /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: --no-deps -r /tmp/dawnfix-requirements.txt
+  fi
   export PATH="/opt/dawnfix/bin:$PATH"
 
 dawnfix-read:
@@ -72,9 +122,14 @@ dawnfix-read:
   # saves it once the agent's findings were published, so a failed agent or publish leaves
   # them unknown and the next pipeline reports them again.
   cache:
-    key: dawnfix-state-$CI_DEFAULT_BRANCH
-    paths: [.dawnfix-state/]
-    policy: pull
+    - key: dawnfix-state-$CI_DEFAULT_BRANCH
+      paths: [.dawnfix-state/]
+      policy: pull
+    # Agent runs today (limits.agent_runs_per_day): saved after every read job, whatever the
+    # agent and publish jobs do next.
+    - key: dawnfix-budget-$CI_DEFAULT_BRANCH
+      paths: [.dawnfix-budget/]
+      policy: pull-push
   script:
     - '[ -z "$DAWNFIX_GCP_WIF_PROVIDER" ] || export DAWNFIX_PIP_EXTRA="[gcp]"'
     - *dawnfix-install
@@ -91,7 +146,9 @@ dawnfix-read:
         export GOOGLE_APPLICATION_CREDENTIALS=/run/dawnfix/gcp.json
       fi
       umask 022
-      set -- --config .dawnfix.yml --state .dawnfix-state/state.json --out .dawnfix-out/read
+      export DAWNFIX_AUTONOMY="$[[ inputs.autonomy ]]"
+      mkdir -p .dawnfix-budget
+      set -- --config .dawnfix.yml --state .dawnfix-state/state.json --budget .dawnfix-budget/budget.json --out .dawnfix-out/read
       [ "$DAWNFIX_BASELINE" != "true" ] || set -- "$@" --baseline
       [ "$DAWNFIX_DRY_RUN" != "true" ] || set -- "$@" --dry-run
       dawnfix run read "$@"
@@ -105,6 +162,7 @@ dawnfix-read:
   artifacts:
     paths: [.dawnfix-out/read/, .dawnfix-out/source/, .dawnfix-out/state/]
     expire_in: 3 days
+    access: developer
 
 dawnfix-agent:
   extends: .dawnfix-rules
@@ -134,17 +192,23 @@ dawnfix-agent:
       for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | grep -iE '^CI_[A-Za-z0-9_]*(TOKEN|PASSWORD|JWT)|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|(API|PRIVATE|ACCESS|AUTH)_?KEY|^CI_REPOSITORY_URL$|^GIT_ASKPASS$|^SSH_ASKPASS$|^GIT_CONFIG_' | grep -vxE 'DAWNFIX_AI_API_KEY|ANTHROPIC_API_KEY'); do unset "$v"; done
     - *dawnfix-install
     - |
-      if [ -n "$DAWNFIX_INSTALL_COMMAND" ] && [ "$mode" = fix ]; then (cd "$DAWNFIX_WORKDIR" && sh -c "$DAWNFIX_INSTALL_COMMAND"); fi
+      # Your install command runs without the AI key in its environment (dependency install
+      # scripts have the network and no sandbox).
+      if [ -n "$[[ inputs.install_command ]]" ] && [ "$mode" = fix ]; then
+        (cd "$DAWNFIX_WORKDIR" && env -u DAWNFIX_AI_API_KEY -u ANTHROPIC_API_KEY sh -c "$[[ inputs.install_command ]]")
+      fi
       # --isolation job: this job is the agent's isolation. It runs no git command and holds no
       # repo token; the changed files go to the publish job as data.
+      export DAWNFIX_AUTONOMY="$[[ inputs.autonomy ]]"
       set --
-      for n in $DAWNFIX_PASS_ENV; do set -- "$@" --pass-env "$n"; done
+      for n in $[[ inputs.pass_env ]]; do set -- "$@" --pass-env "$n"; done
       dawnfix run agent --mode "$mode" --isolation job --dir "$DAWNFIX_WORKDIR" \
         --findings "$CI_PROJECT_DIR/.dawnfix-out/read/findings.json" --out /tmp/dawnfix-agent "$@"
       rm -rf .dawnfix-out/agent && cp -R /tmp/dawnfix-agent .dawnfix-out/agent
   artifacts:
     paths: [.dawnfix-out/agent/]
     expire_in: 3 days
+    access: developer
 
 dawnfix-publish:
   extends: .dawnfix-python
@@ -174,6 +238,7 @@ dawnfix-publish:
     - *dawnfix-install
     - |
       # The branch is pushed with -o ci.skip: no pipeline runs on it by itself.
+      export DAWNFIX_AUTONOMY="$[[ inputs.autonomy ]]"
       dawnfix run publish --isolation job --dir /tmp/dawnfix-checkout --artifact .dawnfix-out/agent \
         --findings .dawnfix-out/read/findings.json --out .dawnfix-out/publish
   artifacts:

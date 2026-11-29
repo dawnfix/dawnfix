@@ -5,8 +5,8 @@ repository** can assume through GitHub OIDC. No access keys exist anywhere.
 
 | What | Value |
 |---|---|
-| Trust | `token.actions.githubusercontent.com`, `aud = sts.amazonaws.com`, `sub = repo:ORG/REPO:ref:refs/heads/BRANCH` (or `repo:ORG/REPO:environment:NAME` when `Environment` is set; `SubjectPrefix` replaces `repo:ORG/REPO` for the immutable subject, below). Exact match, no wildcards |
-| Logs | `FilterLogEvents` on log groups matching `LogGroupPrefix` (default `*`) and, when set, `LogGroupPrefix2`, `LogGroupPrefix3`, `LogGroupPrefix4`. Nothing else: no Logs Insights, no `logs:Describe*` |
+| Trust | `token.actions.githubusercontent.com`, `aud = sts.amazonaws.com`, `sub = repo:ORG/REPO:ref:refs/heads/BRANCH` (or `repo:ORG/REPO:environment:NAME` when `Environment` is set; `SubjectPrefix` replaces `repo:ORG/REPO` for the immutable subject, below). Exact match, no wildcards. With `BindWorkflow=true`, that subject followed by `:job_workflow_ref:dawnfix/dawnfix/.github/workflows/dawnfix.yml@*` (below) |
+| Logs | `FilterLogEvents` on log groups matching `LogGroupPrefix` (required since 0.7.0, no default; `init` prints it from `.dawnfix.yml`) and, when set, `LogGroupPrefix2`, `LogGroupPrefix3`, `LogGroupPrefix4`. Nothing else: no Logs Insights, no `logs:Describe*` |
 | CloudWatch | `DescribeAlarms` (on alarms named `AlarmNamePrefix*` when that is set, else every alarm; not at all with `ReadAlarms=false`), `GetMetricData` (account-wide: it takes no resource) |
 | ELB | `DescribeLoadBalancers`, `DescribeTargetGroups` (account-wide: they take no resource) |
 | Session | `MaxSessionDuration` 3600 s; the workflow asks for 900 s |
@@ -62,6 +62,32 @@ IAM can narrow and what it cannot:
   take no resource, so the role can list every load balancer and read any metric in the account.
   Leave `alb` out if that is not acceptable.
 
+## Only the Dawnfix workflow (BindWorkflow, since 0.7.0)
+
+The default trust lets any workflow run on the branch (or in the environment) assume the role:
+another team's workflow on `main`, or a third-party action in one, could read raw logs. IAM can
+condition GitHub's tokens on `sub` (and `aud`) only, so binding the role to the Dawnfix workflow
+takes two steps:
+
+1. Put the calling workflow into the repository's OIDC subject (repository admin):
+
+   ```sh
+   gh api -X PUT repos/ORG/REPO/actions/oidc/customization/sub -F use_default=false \
+     -f 'include_claim_keys[]=repo' -f 'include_claim_keys[]=context' -f 'include_claim_keys[]=job_workflow_ref'
+   ```
+
+   Tokens then carry `repo:ORG/REPO:ref:refs/heads/main:job_workflow_ref:dawnfix/dawnfix/.github/workflows/dawnfix.yml@<ref>`.
+   This changes the subject of every workflow in the repository: other roles trusting
+   `repo:ORG/REPO:ref:...` must be updated too.
+2. Deploy the role with `BindWorkflow=true` (`npx dawnfix init` adds it when it sees that subject).
+   The trust becomes `StringLike` on that subject with the one wildcard after `dawnfix.yml@`, so
+   upgrades (a new pinned commit) keep working; `verify_readonly.py` accepts this form and no other
+   `StringLike`.
+
+Only callers of the reusable workflow can use it (the copied template's workflow lives in your
+repository). Without it, prefer `Environment=` with a protected environment whose deployment
+branches are limited to the default branch.
+
 ## GitHub's immutable OIDC subject
 
 A repository can switch its OIDC tokens to the immutable subject
@@ -88,7 +114,7 @@ aws cloudformation deploy --template-file dawnfix-read-role-bitbucket.yaml \
   --stack-name dawnfix-read-my-app --capabilities CAPABILITY_NAMED_IAM \
   --parameter-overrides Workspace=my-workspace WorkspaceUuid=<uuid, no braces> \
     RepositoryUuid='{<uuid>}' EnvironmentUuid='{<dawnfix-read uuid>}' \
-    CreateOIDCProvider=true RoleName=dawnfix-read-my-app LogGroupPrefix='*'
+    CreateOIDCProvider=true RoleName=dawnfix-read-my-app LogGroupPrefix='/ecs/my-app/*'
 ```
 
 - Issuer `https://api.bitbucket.org/2.0/workspaces/<workspace>/pipelines-config/identity/oidc`
@@ -100,7 +126,11 @@ aws cloudformation deploy --template-file dawnfix-read-role-bitbucket.yaml \
   `aud` and `sub` here, so a repository-wide `{<repository uuid>}:*` would let any branch's or
   pull request's pipeline assume the role; `verify_readonly.py` refuses that form. Restrict
   `dawnfix-read` to your main branch (Deployment permissions, Bitbucket Premium); without it,
-  anyone with write access can run a branch pipeline in the environment.
+  anyone with write access can run a branch pipeline in the environment. Below Premium that holds
+  for every Dawnfix environment: a write user's branch pipeline can declare `dawnfix-read` (the
+  role, so raw logs), `dawnfix-agent` (the AI key) or `dawnfix-publish` (the host token). Use
+  Dawnfix on Bitbucket below Premium only where everyone with write access may see those, or
+  prefer a GCP project with the `branchName` condition of `infra/gcp/setup-wif-bitbucket.sh`.
 - Upgrading from 0.6.0 or earlier: create the deployment environment `dawnfix-read` (any type
   Test), update the stack with `EnvironmentUuid='{<its uuid>}'`, and take the 0.6.1 template
   (its read step declares `deployment: dawnfix-read`).
@@ -138,13 +168,26 @@ aws cloudformation deploy \
   --capabilities CAPABILITY_NAMED_IAM \
   --parameter-overrides \
       GitHubOrg=example-org GitHubRepo=my-app Branch=main \
-      CreateOIDCProvider=true RoleName=dawnfix-read-my-app LogGroupPrefix='*'
+      CreateOIDCProvider=true RoleName=dawnfix-read-my-app LogGroupPrefix='/ecs/my-app/*'
 
 aws cloudformation describe-stacks --stack-name dawnfix-read-my-app \
   --query "Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue" --output text
 ```
 
 ## Verify it is read-only
+
+What `verify_readonly.py` cannot see: resource-based policies. A Secrets Manager secret, S3
+bucket or KMS key policy in the same account that names the role ARN grants access on its own,
+and `iam:SimulatePrincipalPolicy` without that resource policy does not evaluate it. Check that
+no resource policy names the role (for example `aws secretsmanager get-resource-policy`, `aws s3api
+get-bucket-policy`), or add an explicit `Deny` on value-reading actions to the role as a backstop.
+
+Since 0.7.0 the trust of the dawnfix role is held to the template's exact form, like Parity's and
+Receipt's: GitHub, GitLab or Bitbucket OIDC only, `aud` exactly `sts.amazonaws.com` (GitLab: the
+GitLab URL; Bitbucket: the workspace audience), `sub` with `StringEquals` in the branch or
+environment form (or the `BindWorkflow` form above). A wildcard `sub` or `aud`, another account's
+root, a service principal, or a trust with no OIDC statement is refused.
+
 
 `verify_readonly.py` is what the wizard runs (with the customer's own admin credentials, not
 the role's) before it accepts a role, including roles the customer made by hand:

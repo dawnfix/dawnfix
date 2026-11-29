@@ -34,7 +34,17 @@
 #   DAWNFIX_ENTERPRISE_KEY   environment dawnfix-report (type Production)   optional, Enterprise only
 #   Repository variables (not secret): DAWNFIX_AWS_ROLE_ARN + DAWNFIX_AWS_REGION, or
 #   DAWNFIX_GCP_WIF_PROVIDER. Optional: DAWNFIX_AUTONOMY, DAWNFIX_AI_MODEL, DAWNFIX_INSTALL_COMMAND,
-#   DAWNFIX_PASS_ENV.
+#   DAWNFIX_PASS_ENV. These change what runs: keep repository variables admin-only (they are by
+#   default) and never declare them as `variables:` of the custom pipeline (anyone who may run it
+#   could then set them).
+# Below Bitbucket Premium (no deployment permissions), anyone with write access can run a branch
+# pipeline that declares one of the dawnfix-* deployments and so gets its secret or the cloud role:
+# use Premium with deployment permissions, or keep write access to the people you would give the
+# AI key and the host token.
+# Public repositories: pipeline logs and artifacts (findings.json with redacted log samples, the
+# code archive) are visible to everyone; issues and pull requests are public too.
+# limits.agent_runs_per_day counts the runs whose publish step succeeded (the state is saved
+# there; Bitbucket caches are write-once).
 # REQUIRED: a push restriction on every branch (Repository settings > Branch restrictions: pattern *,
 # write access only for the account behind DAWNFIX_HOST_TOKEN). Every step can push through
 # Bitbucket's git proxy (localhost:29418) with the pipeline's own credential, clone or not; the
@@ -61,11 +71,36 @@ definitions:
         caches: [dawnfix-state]
         script:
           - &dawnfix-install |
-            export DAWNFIX_VERSION="0.6.1"
+            export DAWNFIX_VERSION="0.7.0"
             [ -z "$DAWNFIX_GCP_WIF_PROVIDER" ] || DAWNFIX_PIP_EXTRA="[gcp]"
-            # DAWNFIX_PIP_SPEC (optional): another pip spec, read from this step's checkout (e.g. a test wheel).
             python3 -m venv /opt/dawnfix
-            (cd "${DAWNFIX_SRC:-.}" && /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "${DAWNFIX_PIP_SPEC:-dawnfix==$DAWNFIX_VERSION}${DAWNFIX_PIP_EXTRA}")
+            if [ -n "$DAWNFIX_PIP_SPEC" ]; then
+              # Test builds only (a repository variable, admin-only): another pip spec, read from this
+              # step's checkout, instead of the hash-pinned release.
+              echo "dawnfix: TEST BUILD: installing $DAWNFIX_PIP_SPEC (DAWNFIX_PIP_SPEC), not the hash-pinned release"
+              (cd "${DAWNFIX_SRC:-.}" && /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "$DAWNFIX_PIP_SPEC$DAWNFIX_PIP_EXTRA")
+            else
+              # dawnfix and every dependency, each with its hash: templates/requirements/ci.txt (or
+              # ci-gcp.txt) from the commit of the tag, with the SHA-256 pinned here at release time.
+              req=ci.txt want=bf2e22c7c86f5d5bfd60f21a3b33c12d51b8fd64bf4a78724cd8187797fbafec # pin: requirements
+              if [ -n "$DAWNFIX_PIP_EXTRA" ]; then req=ci-gcp.txt want=c6a8d3a5f72f80913050e48854b0ece71d9d1257a0ec6346b836b45a06340bee; fi # pin: requirements-gcp
+              python3 -c 'import hashlib, sys, urllib.request as u
+            tag, path, want, dest = sys.argv[1:5]
+            try:
+                req = u.Request("https://api.github.com/repos/dawnfix/dawnfix/commits/" + tag,
+                                headers={"Accept": "application/vnd.github.sha", "User-Agent": "dawnfix"})
+                sha = u.urlopen(req, timeout=20).read().decode().strip()
+            except Exception:
+                sha = ""
+            ref = sha if len(sha) == 40 else tag
+            data = u.urlopen("https://raw.githubusercontent.com/dawnfix/dawnfix/%s/%s" % (ref, path), timeout=60).read()
+            got = hashlib.sha256(data).hexdigest()
+            if got != want:
+                sys.exit("dawnfix: %s at %s has SHA-256 %s, not the pinned %s; nothing runs" % (path, ref, got, want))
+            open(dest, "wb").write(data)
+            print("dawnfix: %s at %s, sha256 as pinned" % (path, ref))' "v$DAWNFIX_VERSION" "templates/requirements/$req" "$want" /tmp/dawnfix-requirements.txt
+              /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: --no-deps -r /tmp/dawnfix-requirements.txt
+            fi
             export PATH="/opt/dawnfix/bin:$PATH"
           - |
             umask 077
@@ -125,7 +160,11 @@ definitions:
           - |
             has_new=$(sed -n 's/^has_new=//p' .dawnfix-out/read/outputs.env 2>/dev/null)
             [ "$has_new" = "true" ] || exit 0
-            if [ -n "$DAWNFIX_INSTALL_COMMAND" ] && [ "$mode" = fix ]; then (cd "$DAWNFIX_WORKDIR" && sh -c "$DAWNFIX_INSTALL_COMMAND"); fi
+            # Your install command runs without the AI key in its environment (dependency install
+            # scripts have the network and no sandbox).
+            if [ -n "$DAWNFIX_INSTALL_COMMAND" ] && [ "$mode" = fix ]; then
+              (cd "$DAWNFIX_WORKDIR" && env -u DAWNFIX_AI_API_KEY -u ANTHROPIC_API_KEY sh -c "$DAWNFIX_INSTALL_COMMAND")
+            fi
             # --isolation job: this step is the agent's isolation. It runs no git command and holds no
             # repo token; the changed files go to the publish step as data.
             set --

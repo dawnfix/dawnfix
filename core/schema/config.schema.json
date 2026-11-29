@@ -40,10 +40,16 @@
         "max_events_per_source": { "$ref": "#/$defs/whole" },
         "max_findings": { "type": "integer", "exclusiveMinimum": 0, "maximum": 150 },
         "spike_factor": { "type": "number", "exclusiveMinimum": 0 },
-        "spike_min_count": { "$ref": "#/$defs/whole" }
+        "spike_min_count": { "$ref": "#/$defs/whole" },
+        "agent_runs_per_day": { "$ref": "#/$defs/whole", "description": "Agent runs started per UTC day (default 6)" },
+        "issues_per_tick": { "$ref": "#/$defs/whole", "description": "Findings handed to the agent per tick (default 5); the rest wait for a later tick" }
       }
     },
     "phi_mode": { "type": "boolean" },
+    "fix_pr_runs_ci": {
+      "type": "boolean",
+      "description": "GitHub: let your CI run on Dawnfix's fix PRs automatically (default false: pushed with [skip ci]). Your CI then runs AI-written code with your repo's secrets before anyone has read it"
+    },
     "report": {
       "type": "object",
       "additionalProperties": false,
@@ -61,6 +67,12 @@
           "maxLength": 200,
           "pattern": "^[A-Za-z0-9_./:=@+-]+( [A-Za-z0-9_./:=@+-]+)*$",
           "description": "The one command the fix agent may run: plain words, no quotes or shell operators"
+        },
+        "network": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["npm", "pypi", "go", "rubygems", "crates", "maven"] },
+          "description": "Package registries the test command may reach inside the sandbox. Default: none (dependencies are installed before the agent starts)"
         }
       }
     },

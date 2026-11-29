@@ -44,12 +44,24 @@ limits:
   timeout_minutes: 20    # fix job timeout
   max_events_per_source: 5000
   max_findings: 50      # at most 150 (the hosted service takes 64 KB per tick)
+  agent_runs_per_day: 6  # agent runs started per UTC day; then none until tomorrow
+  issues_per_tick: 5     # findings handed to the agent per tick; the rest wait for a later tick
 
 # The one command the fix agent may run (its only shell permission), e.g. "npm test",
 # "python -m pytest -q", "go test ./...". Plain words only: no quotes, ;, &&, | or $.
 # Leave it out and the fix job can only open issues, never PRs.
 test:
   command: "npm test"
+  # The fix agent's sandbox has no network: install dependencies before it starts
+  # (install-command). Opt in only to the registries your test command really needs:
+  # npm, pypi, go, rubygems, crates, maven.
+  # network: [npm]
+
+# GitHub: fix PRs are pushed with [skip ci], so your CI does not run AI-written code with your
+# repo's secrets before a person has read it (push a commit to the branch to run CI). true lets
+# your CI run on them at once: treat CI on dawnfix/* branches like CI on fork PRs (no secrets,
+# read-only token, no cloud role that trusts pull_request).
+fix_pr_runs_ci: false
 
 # true: no log text anywhere (PRs, issues, digest); only fingerprints, counts, route templates.
 phi_mode: false

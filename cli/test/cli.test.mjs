@@ -97,6 +97,7 @@ test('init for GCP, and bad flags are named', () => {
   assert.equal(r.code, 0, r.err);
   assert.match(readFileSync(join(dir, '.github/workflows/dawnfix.yml'), 'utf8'), /gcp-wif-provider: \$\{\{ vars\.DAWNFIX_GCP_WIF_PROVIDER \}\}/);
   assert.match(r.out, /bash setup-wif\.sh --branch main my-proj-1 octo\/shop-api/);
+  assert.match(r.out, /immutable ids, from gh api repos\/octo\/shop-api --jq '\.id, \.owner\.id'/);  // M7
   for (const [args, msg] of [
     [['--cloud', 'azure'], /--cloud must be aws or gcp/],
     [['--autonomy', 'yolo'], /--autonomy must be/],
@@ -376,7 +377,7 @@ test('init online: the release commit SHA with its tag as a comment, and the imm
   assert.match(readFileSync(join(gh, 'gh.log'), 'utf8'), /api repos\/example-org\/my-app\/actions\/oidc\/customization\/sub/);
   // doctor names the subject too, and an exact SHA is pinned.
   const d = run(['doctor'], { cwd: dir, path: `${git}:${gh}`, online: true });
-  assert.match(d.out, /calls dawnfix\/dawnfix@a{40} \(a commit SHA\)/);
+  assert.match(d.out, /calls dawnfix\/dawnfix@a{40} \(a commit SHA, the commit of v/);
   assert.match(d.out, /immutable OIDC subject.*SubjectPrefix=repo:example-org@12345678\/my-app@987654321/);
 });
 
@@ -385,9 +386,14 @@ test('init online with the default subject prints no SubjectPrefix; a custom sub
   let r = run(['init', '--dry-run', '--log-group', 'a'], { cwd: repo(), path: `${git}:${fakeGh({ oidcSub: { use_default: true } })}`, online: true });
   assert.equal(r.code, 0, r.err);
   assert.doesNotMatch(r.out, /SubjectPrefix=repo/);
+  r = run(['init', '--dry-run', '--log-group', 'a'], { cwd: repo(), path: `${git}:${fakeGh({ oidcSub: { use_default: false, include_claim_keys: ['repo', 'environment'] } })}`, online: true });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /customizes its OIDC subject \(claims repo, environment\)/);
+  // repo, context and job_workflow_ref: the role is bound to the Dawnfix workflow (L3).
   r = run(['init', '--dry-run', '--log-group', 'a'], { cwd: repo(), path: `${git}:${fakeGh({ oidcSub: { use_default: false, include_claim_keys: ['repo', 'context', 'job_workflow_ref'] } })}`, online: true });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.err, /customizes its OIDC subject \(claims repo, context, job_workflow_ref\)/);
+  assert.match(r.err, /trusts the Dawnfix workflow only \(BindWorkflow=true\)/);
+  assert.match(r.out, / BindWorkflow=true\n/);
 });
 
 test('init --ref v0 is an opt-in moving tag, and doctor says so', () => {
@@ -403,4 +409,49 @@ test('init --ref v0 is an opt-in moving tag, and doctor says so', () => {
 
 test('dist/cli.js is what the sources build to', () => {
   execFileSync(process.execPath, [join(CLI_DIR, 'build.mjs'), '--check'], { stdio: 'pipe' });
+});
+
+test('doctor: a pinned SHA must be the commit of a release tag of dawnfix/dawnfix (L7)', () => {
+  const sha = 'c'.repeat(40);
+  const dir = repo({}, 'example-org/my-app');
+  const gh = fakeGh({ secrets: ['DAWNFIX_AI_API_KEY'], vars: ['DAWNFIX_AWS_ROLE_ARN'] });
+  const tagged = fakeGitLsRemote(sha, `v${VERSION}`);
+  assert.equal(run(['init', '--yes', '--log-group', 'staging-api'], { cwd: dir, path: `${tagged}:${gh}`, online: true }).code, 0);
+  // The tag's commit: passes, naming the tag.
+  let d = run(['doctor'], { cwd: dir, path: `${tagged}:${gh}`, online: true });
+  assert.match(d.out, new RegExp(`a commit SHA, the commit of v${VERSION.replace(/\./g, '\\.')}`));
+  // Any other SHA (an imposter commit from the fork network): fails.
+  const other = fakeGitLsRemote('d'.repeat(40), `v${VERSION}`);
+  d = run(['doctor'], { cwd: dir, path: `${other}:${gh}`, online: true });
+  assert.equal(d.code, 1);
+  assert.match(d.out, /not the commit of any vX\.Y\.Z tag of dawnfix\/dawnfix/);
+  // Offline: cannot check, says so.
+  d = run(['doctor'], { cwd: dir, path: gh });
+  assert.match(d.out, /could not check it is a release tag's commit \(offline\)/);
+});
+
+test('init and doctor on a public repo: a warning, no findings artifact, no names in summaries (M3)', () => {
+  const dir = repo({}, 'example-org/my-app');
+  const gh = fakeGh({ repo: { visibility: 'public', private: false }, secrets: ['DAWNFIX_AI_API_KEY'], vars: ['DAWNFIX_AWS_ROLE_ARN'] });
+  const git = fakeGitLsRemote('e'.repeat(40), `v${VERSION}`);
+  const r = run(['init', '--yes', '--log-group', 'staging-api', '--tools', 'dawnfix,parity,flare'], { cwd: dir, path: `${git}:${gh}`, online: true });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /WARNING example-org\/my-app is a PUBLIC repository/);
+  assert.match(readFileSync(join(dir, '.github/workflows/dawnfix.yml'), 'utf8'), /\n {6}upload-findings: "false" # public repo/);
+  assert.match(readFileSync(join(dir, '.github/workflows/dawnfix-parity.yml'), 'utf8'), /\n {6}summary-names: "false"/);
+  assert.match(readFileSync(join(dir, '.github/workflows/dawnfix-flare.yml'), 'utf8'), /\n {4}with:\n {6}summary-names: "false"/);
+  const d = run(['doctor'], { cwd: dir, path: `${git}:${gh}`, online: true });
+  assert.match(d.out, /warn {2}example-org\/my-app is a PUBLIC repository/);
+  assert.match(d.out, /uploads no findings artifact on this public repo/);
+  // doctor reads the parsed input, not a substring: an explicit "true" is flagged.
+  const wfPath = join(dir, '.github/workflows/dawnfix.yml');
+  writeFileSync(wfPath, readFileSync(wfPath, 'utf8').replace('upload-findings: "false"', 'upload-findings: "true" # upload-findings: false'));
+  const d2 = run(['doctor'], { cwd: dir, path: `${git}:${gh}`, online: true });
+  assert.match(d2.out, /sets upload-findings: true on a public repo/);
+  // A private repo: no warning, the artifact stays on.
+  const priv = repo({}, 'example-org/other');
+  const gh2 = fakeGh({ repo: { visibility: 'private', private: true } });
+  const p = run(['init', '--yes', '--log-group', 'staging-api'], { cwd: priv, path: `${git}:${gh2}`, online: true });
+  assert.doesNotMatch(p.err, /PUBLIC/);
+  assert.doesNotMatch(readFileSync(join(priv, '.github/workflows/dawnfix.yml'), 'utf8'), /upload-findings/);
 });

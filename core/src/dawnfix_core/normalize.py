@@ -11,6 +11,22 @@ from .redact import safe_redact
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD")
 ID_SEGMENT = re.compile(r"[0-9a-fA-F-]{8,}|\d+|[A-Za-z0-9_-]{20,}")
 SAFE_SEGMENT = re.compile(r"[A-Za-z0-9_.:-]*")
+# Kept as written: lowercase words (a-z, joined by - or _), version tokens (v1, v2beta), common
+# static file names, and route placeholders (:id). Anything else that could be a name, a slug,
+# a username or a token (digits, dots, capitals) becomes :param before it reaches findings.json
+# or the hosted service (security review 29 Nov 2026, M2).
+STATIC_WORD = re.compile(r"[a-z]{1,24}(?:[-_][a-z]{1,24}){0,3}")
+VERSION_WORD = re.compile(r"v[0-9]{1,2}(?:alpha|beta)?[0-9]?|api[0-9]?")
+STATIC_FILE = re.compile(r"[a-z][a-z_-]{0,30}\.(?:html?|php|aspx?|jsp|json|xml|txt|ico|js|css|map|png|svg|jpe?g|gif|webp|woff2?)")
+# The placeholders this code writes; any other ":..." segment came in with the URL and is data.
+PLACEHOLDERS = frozenset({":id", ":param", ":email", ":x", ":unmatched"})
+# After a collection (a plural word: /users/, /patients/), a lowercase word is most likely a
+# name or a slug (/users/jane, /patients/smith-john), unless it is one of these route words.
+ROUTE_WORDS = frozenset(
+    "new edit create update delete remove search find filter query list all me self mine current "
+    "latest recent export import bulk batch count stats summary history settings config status "
+    "health upload download login logout signin signout signup register callback verify confirm "
+    "reset activate deactivate archive restore preview publish details detail info".split())
 MAX_SEGMENTS = 12
 ROUTE_MAX = 200
 STEM_MAX = 120
@@ -72,18 +88,38 @@ def route_template(url: str) -> str:
     u = _decode(url.split("?")[0].split("#")[0])
     u = re.sub(r"[^/]+@[^/]+", ":email", u)
     segs = []
+    prev = ""
     for x in u.split("/"):
-        if ID_SEGMENT.fullmatch(x):
+        raw = x
+        if x == "" or x in PLACEHOLDERS:
+            pass
+        elif x.startswith(":"):
+            x = ":param"
+        elif ID_SEGMENT.fullmatch(x):
             x = ":id"
         elif not SAFE_SEGMENT.fullmatch(x):
             x = ":x"
+        elif _is_collection(prev) and x not in ROUTE_WORDS:
+            # After a collection, any shape is one item: /patients/john.smith, /users/v2.
+            x = ":param"
+        elif VERSION_WORD.fullmatch(x) or STATIC_FILE.fullmatch(x):
+            pass
+        elif not STATIC_WORD.fullmatch(x):
+            x = ":param"
         segs.append(x)
+        prev = raw
     if len(segs) > MAX_SEGMENTS + 1:
         segs = segs[: MAX_SEGMENTS + 1] + ["..."]
     out = "/".join(segs)
     if not out.startswith("/"):
         out = "/" + out
     return out[:ROUTE_MAX]
+
+
+def _is_collection(seg: str) -> bool:
+    """A plural lowercase word (users, patients, orders): what follows it is usually one item."""
+    return (len(seg) > 3 and seg.endswith("s") and not seg.endswith("ss")
+            and STATIC_WORD.fullmatch(seg) is not None and seg not in ROUTE_WORDS)
 
 
 def clean_class(name: str) -> str:

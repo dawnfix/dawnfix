@@ -31,6 +31,7 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--out", default=".dawnfix-out/read", help="artifact directory")
     r.add_argument("--baseline", action="store_true")
     r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--budget", help="agent-run counter file; the CI saves it after every read job (its own cache)")
     a = sub.add_parser("agent", help="Claude Code headless (the AI API key only)")
     a.add_argument("--mode", required=True, choices=["diagnose", "fix"])
     a.add_argument("--dir", default=".", help="the checkout the agent works in")
@@ -62,7 +63,36 @@ def parser() -> argparse.ArgumentParser:
     e.add_argument("--parity", help="Parity's ingest document (parity check --ingest-out): POST /v1/parity")
     e.add_argument("--flare", help="Flare's ingest document (flare --ingest-out): POST /v1/flare")
     sub.add_parser("context", help="print the detected CI context (no secrets)")
+    t = sub.add_parser("guard-text", help=(
+        "check agent-written text before it is posted: refuse (exit 3) any file holding a secret value of this "
+        "step's environment or a credential shape; otherwise neutralise mentions, images and outside links in place"))
+    t.add_argument("files", nargs="+", type=Path)
+    t.add_argument("--link-prefix", action="append", default=[], metavar="URL",
+                   help="a URL prefix links may keep pointing at (the repo's own URL)")
+    t.add_argument("--title", action="store_true", help="the files hold one-line titles (no Markdown kept)")
+    t.add_argument("--secret-env", action="append", default=[], metavar="NAME",
+                   help="also a secret: the value of this variable (besides every variable named like a secret)")
     return p
+
+
+def guard_text(files, *, env, link_prefix=(), title=False, secret_env=()) -> int:
+    """The workflow's last check before gh posts agent-written text: fail closed."""
+    from .guard import TextGuard, neutralise, secret_values
+    guard = TextGuard(values=secret_values(env) + [env[n] for n in secret_env if env.get(n)])
+    texts = {}
+    for f in files:
+        if f.is_symlink() or not f.is_file():
+            say(f"error: {f} is not a regular file; nothing posted")
+            return 3
+        text = f.read_text(errors="replace")
+        if guard.clean(text)[1]:
+            say(f"error: {f} holds something that looks like a credential; nothing posted")
+            return 3
+        texts[f] = text
+    for f, text in texts.items():
+        clean = neutralise(text, link_prefix)
+        f.write_text(clean.replace("`", "") if title else clean)
+    return 0
 
 
 def main(argv=None, *, env=None, http=None, sources=None, push_env=None) -> int:
@@ -75,13 +105,17 @@ def main(argv=None, *, env=None, http=None, sources=None, push_env=None) -> int:
         if args.stage == "context":
             print(json.dumps(ctx.as_dict(), indent=2))
             return 0
+        if args.stage == "guard-text":
+            return guard_text(args.files, env=env, link_prefix=args.link_prefix, title=args.title,
+                              secret_env=args.secret_env)
         check_stage_env(args.stage, env)
         if args.stage == "read":
             if sources is None:
                 sources = fixture_sources(env, Path(args.config))
             return run_read(config=Path(args.config), state=Path(args.state), out_dir=Path(args.out),
                             baseline=args.baseline, dry_run=args.dry_run, autonomy=env.get("DAWNFIX_AUTONOMY", ""),
-                            sources=sources, env=env, fixture=sources is not None and bool(env.get(FIXTURE)))
+                            sources=sources, env=env, fixture=sources is not None and bool(env.get(FIXTURE)),
+                            budget=Path(args.budget) if args.budget else None)
         if args.stage == "agent":
             d = Path(args.dir)
             if args.isolation == "job" and ctx.provider not in JOB_ISOLATION_CI:

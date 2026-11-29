@@ -61,11 +61,14 @@ concurrency:
 
 permissions: {}
 
-# This release of github.com/dawnfix/dawnfix: the job runs flare/dist/cli.js from the tag
-# v<DAWNFIX_VERSION>. CORE_REF is the fallback: another tag or commit SHA to run it from.
+# This release of github.com/dawnfix/dawnfix: the job runs flare/dist/cli.js (one bundled file,
+# no dependencies) from the release's exact commit, and only if its SHA-256 is the one pinned
+# below at release time (tools/pin-release.mjs): it runs with your Cloudflare tokens.
+# CORE_REF: optional, the release's full commit SHA, when the job cannot find it itself.
 env:
-  DAWNFIX_VERSION: "0.6.1"
+  DAWNFIX_VERSION: "0.7.0"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
+  PIN_FLARE_CLI: "e4e71bdd0f5030b734500b56300c7ed1446fdb9151f6fe5fa7903c459c5a2931" # pin: flare-cli
 
 jobs:
   audit:
@@ -76,21 +79,74 @@ jobs:
       contents: read # checkout: flare.config.json and the repo's wrangler files
     env:
       FAIL_ON: ${{ vars.FLARE_FAIL_ON || 'never' }}
+      SUMMARY_NAMES: ${{ vars.DAWNFIX_SUMMARY_NAMES }}
+      EVENT_PRIVATE: ${{ github.event.repository.private }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
-      # The CLI, one bundled file, from the public repo at this release. A dot directory:
-      # the repo scan below skips it.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          repository: dawnfix/dawnfix
-          ref: ${{ env.CORE_REF || format('v{0}', env.DAWNFIX_VERSION) }}
-          path: .dawnfix-flare
-          persist-credentials: false
-          sparse-checkout: flare/dist/cli.js
-          sparse-checkout-cone-mode: false
+      # The exact commit of this release, which every file fetched from dawnfix/dawnfix comes
+      # from: core-ref when set (a full SHA), else the commit this reusable workflow runs from
+      # (this job's OIDC token names it), else (the copy-it-yourself template) the commit the
+      # tag v<DAWNFIX_VERSION> points at. Whichever it is, each file must match its pin above.
+      - name: Release commit
+        id: release
+        run: |
+          sha=""
+          if [ -z "$DAWNFIX_VERSION" ]; then
+            echo "::error::DAWNFIX_VERSION is empty; this workflow file is damaged. Copy it again from github.com/dawnfix/dawnfix"
+            exit 1
+          fi
+          if [ -n "$CORE_REF" ]; then
+            if ! [[ "$CORE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::core-ref must be the full commit SHA of a dawnfix/dawnfix release, not '$CORE_REF'"
+              exit 1
+            fi
+            sha="$CORE_REF"
+          fi
+          if [ -z "$sha" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            claims=$(curl --silent --proto '=https' --max-time 15 \
+                -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=dawnfix-release" |
+              jq -r '.value // ""' | cut -d. -f2 |
+              python3 -c 'import base64,sys; s=sys.stdin.read().strip(); print(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)).decode())' \
+              2> /dev/null) || claims=""
+            case "$(printf '%s' "$claims" | jq -r '.job_workflow_ref // ""' 2> /dev/null)" in
+              dawnfix/dawnfix/.github/workflows/*) sha=$(printf '%s' "$claims" | jq -r '.job_workflow_sha // ""') ;;
+            esac
+          fi
+          if [ -z "$sha" ]; then
+            sha=$(git ls-remote https://github.com/dawnfix/dawnfix "refs/tags/v$DAWNFIX_VERSION" "refs/tags/v$DAWNFIX_VERSION^{}" |
+              sort -k2 | tail -1 | cut -f1) || sha=""
+          fi
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not find the commit of dawnfix v$DAWNFIX_VERSION; set core-ref to it"
+            exit 1
+          fi
+          echo "dawnfix v$DAWNFIX_VERSION: commit $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # The CLI, one bundled file, from the release commit, checked against its pin. Outside
+      # the workspace: the repo scan below never sees it.
+      - name: Flare CLI (pinned)
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          fetch_pinned() { # <path in dawnfix/dawnfix> <pinned sha256> <dest>
+            if ! [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::no release commit"; exit 1; fi
+            curl --silent --show-error --fail --proto '=https' --connect-timeout 5 --max-time 60 --retry 2 \
+              -o "$3" "https://raw.githubusercontent.com/dawnfix/dawnfix/$RELEASE_SHA/$1" \
+              || { echo "::error::could not load $1 from dawnfix/dawnfix@$RELEASE_SHA"; exit 1; }
+            got=$(sha256sum "$3" | cut -d' ' -f1)
+            if [ "$got" != "$2" ]; then
+              echo "::error::$1 at dawnfix/dawnfix@$RELEASE_SHA has SHA-256 $got, not the $2 pinned in this workflow; nothing runs"
+              exit 1
+            fi
+            echo "$1 at $RELEASE_SHA: sha256 $got, as pinned"
+          }
+          mkdir -p "$RUNNER_TEMP/flare-cli"
+          fetch_pinned flare/dist/cli.js "$PIN_FLARE_CLI" "$RUNNER_TEMP/flare-cli/cli.js"
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -102,7 +158,7 @@ jobs:
           {
             echo "OUT=$RUNNER_TEMP/flare/out"
             echo "STATE=$RUNNER_TEMP/flare/state/state.json"
-            echo "FLARE_CLI=$GITHUB_WORKSPACE/.dawnfix-flare/flare/dist/cli.js"
+            echo "FLARE_CLI=$RUNNER_TEMP/flare-cli/cli.js"
           } >> "$GITHUB_ENV"
 
       # Secret names between runs. Caches are immutable: every run saves under a new key and
@@ -125,21 +181,34 @@ jobs:
           FLARE_TOKEN_3: ${{ secrets.FLARE_CLOUDFLARE_API_TOKEN_3 }}
           FLARE_TOKEN_4: ${{ secrets.FLARE_CLOUDFLARE_API_TOKEN_4 }}
           FLARE_TOKEN_5: ${{ secrets.FLARE_CLOUDFLARE_API_TOKEN_5 }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # Names in the job summary only where the summary is not public (summary-names).
+          private="$EVENT_PRIVATE"
+          if [ "$private" != true ] && [ "$private" != false ]; then
+            private=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.private' 2> /dev/null || echo unknown)
+          fi
+          case "$SUMMARY_NAMES" in
+            true|false) names="$SUMMARY_NAMES" ;;
+            "") if [ "$private" = true ]; then names=true; else names=false; fi ;;
+            *) echo "::error::summary-names must be true, false or empty, not '$SUMMARY_NAMES'"; echo "exit_code=2" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          summary="$GITHUB_STEP_SUMMARY"
+          if [ "$names" != true ]; then summary="$OUT/flare-summary.md"; fi
           if [ -z "$FLARE_TOKEN_1$FLARE_TOKEN_2$FLARE_TOKEN_3$FLARE_TOKEN_4$FLARE_TOKEN_5" ]; then
             echo "::error::FLARE_CLOUDFLARE_API_TOKEN is not set (gh secret set FLARE_CLOUDFLARE_API_TOKEN)"
             echo "exit_code=2" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ ! -f "$FLARE_CLI" ]; then
-            echo "::error::flare/dist/cli.js not found at ref ${CORE_REF:-v$DAWNFIX_VERSION}"
+            echo "::error::flare/dist/cli.js was not loaded"
             echo "exit_code=2" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           args=(--token-env FLARE_TOKEN_1 --token-env FLARE_TOKEN_2 --token-env FLARE_TOKEN_3
                 --token-env FLARE_TOKEN_4 --token-env FLARE_TOKEN_5
                 --state "$STATE" --fail-on "$FAIL_ON" --no-color
-                --json "$OUT/flare.json" --summary "$GITHUB_STEP_SUMMARY" --ingest-out "$OUT/flare-ingest.json")
+                --json "$OUT/flare.json" --summary "$summary" --ingest-out "$OUT/flare-ingest.json")
           # This repo's wrangler files too, when it has any (matched to the deployed Workers).
           if [ -n "$(find . \( -name node_modules -o -name '.?*' \) -prune -o \( -name wrangler.toml -o -name wrangler.json -o -name wrangler.jsonc \) -print | head -1)" ]; then
             args+=(--repos "$GITHUB_WORKSPACE")
@@ -155,7 +224,18 @@ jobs:
               if [ -f "$OUT/flare-ingest.json" ]; then
                 jq -r '"flare: " + ([.summary | to_entries[] | select(.value > 0) | "\(.value) \(.key)"] | if length == 0 then "no findings" else join(", ") end)' "$OUT/flare-ingest.json"
               fi
-              echo "flare: the names are in this run's job summary"
+              if [ "$names" = true ]; then
+                echo "flare: the names are in this run's job summary"
+              elif [ -f "$OUT/flare-ingest.json" ]; then
+                {
+                  echo "### Flare"
+                  echo
+                  echo "Counts only: this repository is public (or summary-names is false), so no Cloudflare names are shown here. Run npx dawnfix flare locally for the names."
+                  echo
+                  jq -r '.summary | to_entries[] | "- \(.key): \(.value)"' "$OUT/flare-ingest.json"
+                } >> "$GITHUB_STEP_SUMMARY"
+                echo "flare: counts in the job summary (names withheld: summary-names is false)"
+              fi
               if [ "$code" = 1 ]; then echo "flare: a finding is at or above $FAIL_ON"; fi ;;
             *) echo "::error::flare exited $code (2: usage or config error, see the line above)" ;;
           esac

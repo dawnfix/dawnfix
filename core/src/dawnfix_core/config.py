@@ -33,6 +33,23 @@ LIMIT_DEFAULTS = {
     "max_findings": 50,
     "spike_factor": 3.0,
     "spike_min_count": 10,
+    # Cost and spam caps (an app that logs attacker-chosen text makes new fingerprints at will):
+    # agent runs started per UTC day, and findings handed to the agent per tick. Findings over
+    # the per-tick cap, or arriving once the daily cap is reached, stay unknown: a later tick
+    # reports them again.
+    "agent_runs_per_day": 6,
+    "issues_per_tick": 5,
+}
+
+# The fix agent's sandbox has no network by default: dependencies are installed before it
+# starts. test.network opts in to the package registries a test command needs, by ecosystem.
+NETWORK_HOSTS = {
+    "npm": ["registry.npmjs.org", "registry.yarnpkg.com"],
+    "pypi": ["pypi.org", "files.pythonhosted.org"],
+    "go": ["proxy.golang.org", "sum.golang.org"],
+    "rubygems": ["rubygems.org", "index.rubygems.org"],
+    "crates": ["crates.io", "index.crates.io", "static.crates.io"],
+    "maven": ["repo.maven.apache.org", "repo1.maven.org"],
 }
 
 
@@ -83,6 +100,14 @@ class Config:
     phi_mode: bool = False
     report: dict = field(default_factory=lambda: {"issues": "github", "digest": []})
     test_command: str | None = None
+    # Ecosystems from NETWORK_HOSTS the fix agent's sandbox may reach (test.network).
+    test_network: list = field(default_factory=list)
+    # GitHub: fix PRs are pushed with [skip ci] unless this is true (the customer's CI would
+    # run the agent's code with the repo's secrets before a human looked at it).
+    fix_pr_runs_ci: bool = False
+
+    def sandbox_hosts(self) -> list:
+        return [h for eco in self.test_network for h in NETWORK_HOSTS[eco]]
 
     def resolved(self) -> dict:
         """What `dawnfix config --json` prints: every value the workflow reads."""
@@ -93,7 +118,9 @@ class Config:
             "limits": dict(self.limits),
             "phi_mode": self.phi_mode,
             "report": {"issues": self.report["issues"], "digest": list(self.report["digest"])},
-            "test": {"command": self.test_command},
+            "test": {"command": self.test_command, "network": list(self.test_network),
+                     "network_hosts": self.sandbox_hosts()},
+            "fix_pr_runs_ci": self.fix_pr_runs_ci,
             "sources": [s.id for s in self.sources],
             "rules": len(self.rules),
         }
@@ -162,7 +189,8 @@ def _gcp(d, where) -> GcpSourceConfig:
 
 
 def parse(data: Any) -> Config:
-    top = {"version", "autonomy", "schedule", "sources", "rules", "limits", "phi_mode", "report", "test", "extends"}
+    top = {"version", "autonomy", "schedule", "sources", "rules", "limits", "phi_mode", "report", "test", "extends",
+           "fix_pr_runs_ci"}
     _keys(data, "config", top, {"version", "sources"})
     if data.get("extends") is not None:
         raise ConfigError(
@@ -233,7 +261,12 @@ def parse(data: Any) -> Config:
         raise ConfigError("report.digest: expected a list of email addresses")
     report["digest"] = digest
 
-    raw_test = _keys(data.get("test") or {}, "test", {"command"})
+    raw_test = _keys(data.get("test") or {}, "test", {"command", "network"})
+    network = raw_test.get("network") or []
+    if not isinstance(network, list) or not all(isinstance(x, str) and x in NETWORK_HOSTS for x in network):
+        raise ConfigError(f"test.network: expected a list of {', '.join(NETWORK_HOSTS)} (the package registries the "
+                          "test command may reach inside the sandbox; empty: no network)")
+    network = list(dict.fromkeys(network))
     test_command = None
     if raw_test.get("command") is not None:
         test_command = _str(raw_test["command"], "test.command")
@@ -253,6 +286,8 @@ def parse(data: Any) -> Config:
         phi_mode=_bool(data.get("phi_mode", False), "phi_mode"),
         report=report,
         test_command=test_command,
+        test_network=network,
+        fix_pr_runs_ci=_bool(data.get("fix_pr_runs_ci", False), "fix_pr_runs_ci"),
     )
 
 

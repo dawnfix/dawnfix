@@ -48,10 +48,10 @@ Parameters:
     AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
   LogGroupPrefix:
     Type: String
-    Default: "*"
     Description: >-
-      Log groups the role may read, as a name pattern ending in * (for example "ecs-*").
-      The default "*" allows every log group in the account.
+      Required. Log groups the role may read, as a name pattern ending in * (for example
+      "ecs-*" or "/aws/lambda/api-*"). npx dawnfix init prints it from .dawnfix.yml. There is
+      no default: "*" alone (every log group in the account) must be chosen on purpose.
     AllowedPattern: "^[A-Za-z0-9_./#-]*\\*$"
     ConstraintDescription: must be a log group name prefix ending in *
   LogGroupPrefix2:
@@ -60,7 +60,7 @@ Parameters:
     Description: >-
       Optional. A second log group name pattern ending in *, for log groups with no narrow
       prefix in common with LogGroupPrefix (say "/aws/lambda/staging-*" next to "/ecs/staging/*"). Set
-      LogGroupPrefix too: its default "*" allows every log group. npx dawnfix init prints the set.
+      LogGroupPrefix to a narrow pattern too, not "*". npx dawnfix init prints the set.
     AllowedPattern: "^([A-Za-z0-9_./#-]*\\*)?$"
     ConstraintDescription: empty, or a log group name prefix ending in *
   LogGroupPrefix3:

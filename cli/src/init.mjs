@@ -11,7 +11,7 @@ import CONFIG_SCHEMA from '../../core/schema/config.schema.json';
 import { BB_DIAGNOSE_ONLY, BB_FIX_REFUSED, bitbucketNextSteps, FILE as BB_FILE, hasDawnfix as bbHasDawnfix, snippet as bbSnippet, TEMPLATE as BB_TEMPLATE } from './bitbucket.mjs';
 import { gitlabNextSteps, hasDawnfix, includeSnippet, renderGitlabCi } from './gitlab.mjs';
 import { GITHUB_ISSUER, GITLAB_ISSUER, bitbucketIssuer, oidcProvider, providerOverrides, roleNameOf } from './aws.mjs';
-import { oidcSubject, releaseSha, SUBJECT_PREFIX } from './github.mjs';
+import { oidcSubject, PUBLIC_REPO_WARNING, releaseSha, repoVisibility, SUBJECT_PREFIX } from './github.mjs';
 import { detectCommands, detectRepo } from './repo.mjs';
 import { scopeOverrides, sharedAccountNote, verifyLines } from './scope.mjs';
 import { checkTarget, safeWrite, UnsafePath } from './safe-write.mjs';
@@ -194,6 +194,7 @@ export function renderCaller(a) {
   } else withLines.push(`gcp-wif-provider: ${a.gcpWifProvider || '${{ vars.DAWNFIX_GCP_WIF_PROVIDER }}'}`);
   if (a.installCommand) withLines.push(`install-command: ${q(a.installCommand)}`);
   if (a.nodeVersion) withLines.push(`node-version: ${q(a.nodeVersion)} # the fix job's Node`);
+  if (a.publicRepo) withLines.push('upload-findings: "false" # public repo: the findings artifact would be public');
   const { ref, comment } = callerRef(a);
   return [
     `# Dawnfix (${REPO_URL}), written by \`npx dawnfix init\`. The jobs are in the`,
@@ -221,7 +222,7 @@ export function nextSteps(a, repo) {
   const out = ['Next steps. You run these; dawnfix never asks for or stores a secret.', ''];
   let n = 1;
   if (a.cloud === 'aws') {
-    const subject = a.subjectPrefix ? ` \\\n       SubjectPrefix=${a.subjectPrefix}` : '';
+    const subject = (a.subjectPrefix ? ` \\\n       SubjectPrefix=${a.subjectPrefix}` : '') + (a.bindWorkflow ? ' BindWorkflow=true' : '');
     const provider = providerOverrides(a, { what: "GitHub's OIDC provider", readme: `${REPO_URL}/blob/${TAG}/infra/aws/README.md` });
     out.push(`${n++}. The read-only AWS role (CloudFormation; logs and alarms read only, trusts only ${org}/${name} on ${repo.branch}):`,
       `   ${REPO_URL}/blob/${TAG}/infra/aws/dawnfix-read-role.yaml`,
@@ -247,7 +248,9 @@ export function nextSteps(a, repo) {
     out.push(`${n++}. Workload Identity Federation (roles/logging.viewer only, trusts only ${org}/${name} on ${repo.branch}):`,
       `   ${REPO_URL}/blob/${TAG}/infra/gcp/setup-wif.sh`,
       `   curl -fsSLO ${RAW}/infra/gcp/setup-wif.sh`,
-      `   bash setup-wif.sh --branch ${repo.branch} ${a.gcpProject} ${org}/${name}`);
+      `   bash setup-wif.sh --branch ${repo.branch} ${a.gcpProject} ${org}/${name}`,
+      `   (It keys the trust on the repository's immutable ids, from gh api repos/${org}/${name} --jq '.id, .owner.id';`,
+      '   without gh, add --repo-id <id> --owner-id <owner id>.)');
     if (!a.gcpWifProvider) out.push('   gh variable set DAWNFIX_GCP_WIF_PROVIDER --body "<the provider name setup-wif.sh prints>"');
   }
   out.push(`${n++}. Secrets (gh asks for the value and does not echo it):`,
@@ -355,7 +358,11 @@ export async function init(argv, io) {
             const s = oidcSubject(repo.slug, { cwd: repo.root, env: io.env });
             a.subjectKind = s.kind;
             if (s.kind === 'immutable') a.subjectPrefix = s.prefix;
-            if (s.kind === 'custom') {
+            if (s.kind === 'custom' && [...s.keys].sort().join(',') === 'context,job_workflow_ref,repo') {
+              // The subject names the calling workflow: the role can trust the Dawnfix workflow only.
+              a.bindWorkflow = true;
+              io.stderr(`dawnfix init: ${repo.slug}'s OIDC subject includes job_workflow_ref, so the role trusts the Dawnfix workflow only (BindWorkflow=true)\n`);
+            } else if (s.kind === 'custom') {
               io.stderr(`dawnfix init: ${repo.slug} customizes its OIDC subject (claims ${s.keys.join(', ')}); the role template trusts `
                 + 'repo:OWNER/REPO:... or the immutable repo:OWNER@ID/REPO@ID:... form only, so write the trust condition by hand\n');
             }
@@ -394,6 +401,11 @@ export async function init(argv, io) {
     }
     if (a.ref && !/^(v\d+(\.\d+){0,2}|[0-9a-f]{40})$/.test(a.ref)) return fail(io, `--ref must be a release tag (${TAG}, ${MAJOR_REF}) or a commit SHA, not ${q(a.ref)}`);
     if (host === 'github' && !a.ref) a.releaseSha = releaseSha(io.env);
+    if (host === 'github') {
+      const vis = repoVisibility(repo.slug, { cwd: repo.root, env: io.env });
+      a.publicRepo = vis === 'public';
+      if (a.publicRepo) io.stderr(`dawnfix init: WARNING ${repo.slug} ${PUBLIC_REPO_WARNING}\n`);
+    }
     // Parity on GitLab or Bitbucket: does the account hold that CI's OIDC provider already?
     if (tools.includes('parity') && host !== 'github') {
       a.parityProvider = main && a.cloud === 'aws' ? a.oidcProvider

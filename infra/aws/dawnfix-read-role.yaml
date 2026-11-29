@@ -8,7 +8,7 @@ Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: { default: "GitHub repository allowed to assume the role" }
-        Parameters: [GitHubOrg, GitHubRepo, Branch, Environment, SubjectPrefix]
+        Parameters: [GitHubOrg, GitHubRepo, Branch, Environment, SubjectPrefix, BindWorkflow]
       - Label: { default: "GitHub OIDC provider (one per AWS account)" }
         Parameters: [CreateOIDCProvider, ExistingOIDCProviderArn]
       - Label: { default: "Scope" }
@@ -50,6 +50,18 @@ Parameters:
       npx dawnfix init prints the value.
     AllowedPattern: "^(repo:[A-Za-z0-9][A-Za-z0-9-]{0,38}@[0-9]{1,20}/[A-Za-z0-9_.-]{1,100}@[0-9]{1,20})?$"
     ConstraintDescription: "empty, or repo:ORG@ORG_ID/REPO@REPO_ID (the sub_claim_prefix GitHub reports)"
+  BindWorkflow:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      true: only the reusable Dawnfix workflow (dawnfix/dawnfix/.github/workflows/dawnfix.yml,
+      at any ref) may assume the role, not any other workflow of the branch or environment.
+      IAM can condition GitHub tokens on sub only, so the repository must first put
+      job_workflow_ref into its OIDC subject: gh api -X PUT repos/ORG/REPO/actions/oidc/customization/sub
+      -F use_default=false -f 'include_claim_keys[]=repo' -f 'include_claim_keys[]=context'
+      -f 'include_claim_keys[]=job_workflow_ref'. Callers of the copied template (not the reusable
+      workflow) leave it false.
   CreateOIDCProvider:
     Type: String
     Default: "true"
@@ -68,10 +80,10 @@ Parameters:
     AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
   LogGroupPrefix:
     Type: String
-    Default: "*"
     Description: >-
-      Log groups the role may read, as a name pattern ending in * (for example "ecs-*" or
-      "/aws/lambda/api-*"). The default "*" allows every log group in the account.
+      Required. Log groups the role may read, as a name pattern ending in * (for example
+      "ecs-*" or "/aws/lambda/api-*"). npx dawnfix init prints it from .dawnfix.yml. There is
+      no default: "*" alone (every log group in the account) must be chosen on purpose.
     AllowedPattern: "^[A-Za-z0-9_./#-]*\\*$"
     ConstraintDescription: must be a log group name prefix ending in *
   LogGroupPrefix2:
@@ -80,7 +92,7 @@ Parameters:
     Description: >-
       Optional. A second log group name pattern ending in *, for log groups with no narrow
       prefix in common with LogGroupPrefix (say "/aws/lambda/staging-*" next to "/ecs/staging/*"). Set
-      LogGroupPrefix too: its default "*" allows every log group. npx dawnfix init prints the set.
+      LogGroupPrefix to a narrow pattern too, not "*". npx dawnfix init prints the set.
     AllowedPattern: "^([A-Za-z0-9_./#-]*\\*)?$"
     ConstraintDescription: empty, or a log group name prefix ending in *
   LogGroupPrefix3:
@@ -139,6 +151,7 @@ Conditions:
   CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
   HasEnvironment: !Not [!Equals [!Ref Environment, ""]]
   HasSubjectPrefix: !Not [!Equals [!Ref SubjectPrefix, ""]]
+  BindsWorkflow: !Equals [!Ref BindWorkflow, "true"]
   HasAlarmPrefix: !Not [!Equals [!Ref AlarmNamePrefix, ""]]
   ReadsAlarms: !Equals [!Ref ReadAlarms, "true"]
   HasLogGroupPrefix2: !Not [!Equals [!Ref LogGroupPrefix2, ""]]
@@ -176,13 +189,29 @@ Resources:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 # repo:ORG/REPO, or the immutable form repo:ORG@ID/REPO@ID (SubjectPrefix).
                 token.actions.githubusercontent.com:sub: !If
-                  - HasEnvironment
-                  - !Sub
-                    - "${Repo}:environment:${Environment}"
-                    - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
-                  - !Sub
-                    - "${Repo}:ref:refs/heads/${Branch}"
-                    - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
+                  - BindsWorkflow
+                  - !Ref AWS::NoValue
+                  - !If
+                    - HasEnvironment
+                    - !Sub
+                      - "${Repo}:environment:${Environment}"
+                      - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
+                    - !Sub
+                      - "${Repo}:ref:refs/heads/${Branch}"
+                      - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
+              # BindWorkflow=true: the same subject, then the reusable Dawnfix workflow at any ref
+              # (the one wildcard, after the workflow path; verify_readonly.py accepts this form only).
+              StringLike: !If
+                - BindsWorkflow
+                - token.actions.githubusercontent.com:sub: !If
+                    - HasEnvironment
+                    - !Sub
+                      - "${Repo}:environment:${Environment}:job_workflow_ref:dawnfix/dawnfix/.github/workflows/dawnfix.yml@*"
+                      - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
+                    - !Sub
+                      - "${Repo}:ref:refs/heads/${Branch}:job_workflow_ref:dawnfix/dawnfix/.github/workflows/dawnfix.yml@*"
+                      - Repo: !If [HasSubjectPrefix, !Ref SubjectPrefix, !Sub "repo:${GitHubOrg}/${GitHubRepo}"]
+                - !Ref AWS::NoValue
       Policies:
         - PolicyName: dawnfix-read-only
           PolicyDocument:

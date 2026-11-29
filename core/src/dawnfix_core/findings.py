@@ -1,6 +1,7 @@
 """Builds findings.json (for the fix job) and the ingest payload (the only thing sent to the hosted service)."""
 import re
 
+from .normalize import route_template
 from .redact import safe_redact
 
 FINDINGS_SCHEMA = "dawnfix.findings/1"
@@ -92,14 +93,16 @@ def ingest_doc(doc: dict) -> dict:
     """Projection of findings.json onto the strict allowlist: enums, counts, hashes, route templates."""
     out = []
     for f in doc["findings"]:
-        route = f["route"]
+        # Templated again (idempotent), so no name or slug reaches the hosted service even from
+        # an older findings.json; with phi_mode on, no route at all.
+        route = route_template(f["route"]) if f["kind"] == "log" and not doc["phi_mode"] else ""
         out.append({
             "fingerprint": f["fingerprint"],
             "status": f["status"],
             "severity": f["severity"],
             "source": f["source"],
             "kind": f["kind"],
-            "route": route if f["kind"] == "log" else "",
+            "route": route if ROUTE_OK.match(route) else "/:unmatched",
             "method": f["method"],
             "http_status": f["http_status"],
             "error_class": f["error_class"],

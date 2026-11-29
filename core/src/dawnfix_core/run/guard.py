@@ -156,6 +156,69 @@ class TextGuard:
         return cleaned if not n else "dawnfix finding (title redacted)"
 
 
+# --- agent text in the tracker (security review L6) ---
+# Outside code, an @mention notifies people and teams, a link can point anywhere and an image
+# can track who reads the issue. The agent's text is written by a model that read attacker-
+# chosen log text, so: mentions are broken with a zero-width space, images and raw HTML
+# anchors are dropped to text, and links are kept as links only to the repo itself (or
+# dawnfix.dev); any other URL becomes inline code, which no renderer turns into a link.
+ZWSP = "\u200b"
+_FENCE = re.compile(r"(^|\n)(```|~~~)[^\n]*\n.*?(\n\2[^\n]*(?=\n|$)|$)", re.S)
+_INLINE = re.compile(r"`[^`\n]+`")
+_MENTION = re.compile(r"(?<![\w`/.@-])@(?=[A-Za-z0-9])")
+_IMAGE = re.compile(r"!\[([^\]\n]*)\]\(([^)\s]*)[^)]*\)")
+_LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)[^)]*\)")
+_HTML = re.compile(r"<\s*/?\s*(a|img|picture|source|iframe|video|audio|object|embed|svg|link|meta|form)\b[^>]*>", re.I)
+_BARE = re.compile(r"(?<![(\[<`])\b((?:https?|ftp)://[^\s<>`)\]]+)", re.I)
+_REFDEF = re.compile(r"^\s{0,3}\[[^\]\n]+\]:\s*\S+.*$", re.M)
+
+
+def _allowed(url: str, allow: tuple) -> bool:
+    return any(url == a.rstrip("/") or url.startswith(a.rstrip("/") + "/") or url.startswith(a.rstrip("/") + "#")
+               for a in allow if a)
+
+
+def _plain(text: str, allow: tuple) -> str:
+    text = _HTML.sub("", text)
+    text = _REFDEF.sub(lambda m: "`" + m.group(0).strip().replace("`", "'") + "`", text)
+    text = _IMAGE.sub(lambda m: f"(image removed: `{m.group(2).replace('`', '')}`)", text)
+    text = _LINK.sub(lambda m: m.group(0) if _allowed(m.group(2), allow)
+                     else f"{m.group(1)} (`{m.group(2).replace('`', '')}`)", text)
+    text = _BARE.sub(lambda m: m.group(1) if _allowed(m.group(1), allow) else f"`{m.group(1)}`", text)
+    return _MENTION.sub("@" + ZWSP, text)
+
+
+def neutralise(text: str, allow=()) -> str:
+    """Agent-written Markdown made safe for a tracker: no mention notifies anyone, no image
+    loads, and only links into `allow` (URL prefixes) stay links. Code blocks and inline
+    code are left as written: mentions and links there are inert already."""
+    allow = tuple(allow) + ("https://dawnfix.dev",)
+    out, pos = [], 0
+    for m in _FENCE.finditer(text):
+        out.append(_outside_inline(text[pos:m.start()], allow))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_outside_inline(text[pos:], allow))
+    return "".join(out)
+
+
+def _outside_inline(text: str, allow: tuple) -> str:
+    out, pos = [], 0
+    for m in _INLINE.finditer(text):
+        out.append(_plain(text[pos:m.start()], allow))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_plain(text[pos:], allow))
+    return "".join(out)
+
+
+def repo_links(ctx) -> tuple:
+    """The URL prefix of the repo itself, the one place agent text may link to."""
+    base = (getattr(ctx, "host_url", "") or "").rstrip("/")
+    repo = getattr(ctx, "repo", "") or ""
+    return (f"{base}/{repo}",) if base and repo else ()
+
+
 class GuardedHost(HostAdapter):
     """Every host call that carries text goes through the guard first."""
 
@@ -169,14 +232,20 @@ class GuardedHost(HostAdapter):
     def find_existing(self, fingerprint):
         return self.inner.find_existing(fingerprint)
 
+    def _text(self, body, where):
+        return neutralise(self.guard.body(body, where), repo_links(self.ctx))
+
+    def _title(self, title):
+        return neutralise(self.guard.title(title), ()).replace("`", "")
+
     def open_draft_change(self, branch, title, body):
-        return self.inner.open_draft_change(branch, self.guard.title(title), self.guard.body(body, "draft PR description"))
+        return self.inner.open_draft_change(branch, self._title(title), self._text(body, "draft PR description"))
 
     def open_issue(self, title, body, labels=LABELS):
-        return self.inner.open_issue(self.guard.title(title), self.guard.body(body, "issue body"), labels)
+        return self.inner.open_issue(self._title(title), self._text(body, "issue body"), labels)
 
     def comment(self, change: Change, body):
-        return self.inner.comment(change, self.guard.body(body, "comment"))
+        return self.inner.comment(change, self._text(body, "comment"))
 
     def changes_opened_today(self):
         return self.inner.changes_opened_today()

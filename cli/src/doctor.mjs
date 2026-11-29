@@ -12,7 +12,7 @@ import { pushRestrictionVerdict } from './bitbucket-check.mjs';
 import { hasDawnfix as bbHasDawnfix, SECRETS as BITBUCKET_SECRETS, versionOf as bbVersionOf } from './bitbucket.mjs';
 import { hasDawnfix, INTEGRITY, SECRETS as GITLAB_SECRETS } from './gitlab.mjs';
 import { GITHUB_ISSUER, oidcProvider } from './aws.mjs';
-import { oidcSubject } from './github.mjs';
+import { oidcSubject, PUBLIC_REPO_WARNING, releaseTagOf, repoVisibility } from './github.mjs';
 import { detectRepo } from './repo.mjs';
 import { validate } from './schema.mjs';
 import { VERSION } from './version.mjs';
@@ -224,7 +224,13 @@ export async function doctor(argv, io) {
       if (!wf.ref) bad(`${wf.file} calls dawnfix.yml without a ref: add @v${VERSION} (or its commit SHA)`);
       else if (!kind) bad(`${wf.file} calls dawnfix.yml@${wf.ref}: not pinned to a release. Use @v${VERSION} or its commit SHA`);
       else if (kind === 'major') warn(`${wf.file} calls dawnfix/dawnfix@${wf.ref}: a moving tag, so every new release reaches a workflow that gets id-token and your AI key. Pin @v${VERSION} or its commit SHA (npx dawnfix init --dry-run prints it)`);
-      else ok(`${wf.file} calls dawnfix/dawnfix@${wf.ref} (${kind === 'sha' ? 'a commit SHA' : 'an exact release'})`);
+      else if (kind === 'sha' && !v['no-gh']) {
+        // GitHub serves any commit of the fork network under dawnfix/dawnfix: the SHA must be a release's.
+        const t = releaseTagOf(wf.ref, io.env);
+        if (t.tag) ok(`${wf.file} calls dawnfix/dawnfix@${wf.ref} (a commit SHA, the commit of ${t.tag})`);
+        else if (t.unknown) warn(`${wf.file} calls dawnfix/dawnfix@${wf.ref} (a commit SHA); could not check it is a release tag's commit (${t.unknown})`);
+        else bad(`${wf.file} calls dawnfix/dawnfix@${wf.ref}: not the commit of any vX.Y.Z tag of dawnfix/dawnfix (a fork's commit can be reached by SHA). Pin the commit npx dawnfix init --dry-run prints`);
+      } else ok(`${wf.file} calls dawnfix/dawnfix@${wf.ref} (${kind === 'sha' ? 'a commit SHA' : 'an exact release'})`);
       const perms = wf.jobDoc.permissions ?? wf.doc.permissions ?? {};
       const missing = Object.entries(NEEDED_PERMISSIONS).filter(([k, val]) => perms[k] !== val).map(([k, val]) => `${k}: ${val}`);
       if (perms === 'write-all' || missing.length === 0) ok('permissions cover every job (each job narrows them)');
@@ -244,6 +250,14 @@ export async function doctor(argv, io) {
       const r = referenced(text);
       needs = { secrets: [AI_SECRET], vars: r.vars.filter((x) => /ROLE_ARN|WIF_PROVIDER/.test(x)) };
       passesKey = true;
+    }
+    if (!v['no-gh'] && repo.slug && repoVisibility(repo.slug, { cwd: repo.root, env: io.env }) === 'public') {
+      warn(`${repo.slug} ${PUBLIC_REPO_WARNING}`);
+      // The parsed value, not a substring: empty means off on a public repo (the workflow
+      // checks the visibility itself); only an explicit true uploads the findings.
+      const value = wf.kind === 'caller' ? String(wf.jobDoc?.with?.['upload-findings'] ?? '').trim().toLowerCase() : '';
+      if (value === 'true') warn(`${wf.file} sets upload-findings: true on a public repo: findings.json (redacted log samples) is a public artifact and the agent's issues and PRs are public`);
+      else ok(`${wf.file} uploads no findings artifact on this public repo (upload-findings ${value || 'empty: off on public repos'})`);
     }
     const cron = cronOf(wf.doc);
     if (config && cron) {

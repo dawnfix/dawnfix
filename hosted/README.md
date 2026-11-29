@@ -17,6 +17,12 @@ hosted/service.sh fleet-client --name "Client Co" [--emails ...] [--weekly on|of
                                                            # a client on the Fleet board
 ```
 
+Two kinds of key. The one in CI (`DAWNFIX_ENTERPRISE_KEY`) only reports and reads `license`.
+`workspace`, `client` and `fleet-client` change who signs in and gets mail, names and client
+workspaces, so they need an **admin key**: ask for one, use it only here, and never store it in
+CI. A newly added address gets one email asking it to confirm, and receives no digest, alert
+or report until it does (or signs in); the members already confirmed are told of every change.
+
 `DAWNFIX_URL` overrides the service URL (default `https://dawnfix.dev`, https only). The
 answers are JSON and never hold a key.
 

@@ -37,7 +37,7 @@ pipelines:
           max-time: 15
           script:
             - |
-              export DAWNFIX_VERSION="0.6.1"
+              export DAWNFIX_VERSION="0.7.0"
               export npm_config_ignore_scripts=true npm_config_update_notifier=false npm_config_fund=false
               out=.dawnfix-out/flare; mkdir -p "$out"
               if [ -z "$FLARE_CLOUDFLARE_API_TOKEN$FLARE_CLOUDFLARE_API_TOKEN_2$FLARE_CLOUDFLARE_API_TOKEN_3$FLARE_CLOUDFLARE_API_TOKEN_4$FLARE_CLOUDFLARE_API_TOKEN_5" ]; then
@@ -54,7 +54,10 @@ pipelines:
               fi
               # Exit 0 done, 1 a finding at/above FLARE_FAIL_ON: both write the counts. 2 usage or
               # config error. The table on stdout holds names: it goes to the artifact, not the log.
-              code=0; npx --yes "dawnfix@$DAWNFIX_VERSION" flare "$@" > "$out/flare.txt" || code=$?
+              # Flare's CLI, one bundled file, from the tag's commit, run only if its SHA-256 is the one
+              # pinned here at release time (it runs with your Cloudflare tokens).
+              node -e 'const crypto=require("crypto"),fs=require("fs");const [tag,want,dest]=process.argv.slice(1);(async()=>{let sha="";try{const r=await fetch("https://api.github.com/repos/dawnfix/dawnfix/commits/"+tag,{headers:{Accept:"application/vnd.github.sha","User-Agent":"dawnfix"}});if(r.ok)sha=(await r.text()).trim()}catch(e){}const ref=/^[0-9a-f]{40}$/.test(sha)?sha:tag;const r=await fetch("https://raw.githubusercontent.com/dawnfix/dawnfix/"+ref+"/flare/dist/cli.js");if(!r.ok){console.error("dawnfix: could not load flare/dist/cli.js at "+ref);process.exit(2)}const b=Buffer.from(await r.arrayBuffer());const got=crypto.createHash("sha256").update(b).digest("hex");if(got!==want){console.error("dawnfix: flare/dist/cli.js at "+ref+" has SHA-256 "+got+", not the pinned "+want+"; nothing runs");process.exit(2)}fs.writeFileSync(dest,b);console.log("dawnfix: flare/dist/cli.js at "+ref+", sha256 as pinned")})()' "v$DAWNFIX_VERSION" e4e71bdd0f5030b734500b56300c7ed1446fdb9151f6fe5fa7903c459c5a2931 /tmp/dawnfix-flare-cli.js # pin: flare-cli
+              code=0; node /tmp/dawnfix-flare-cli.js "$@" > "$out/flare.txt" || code=$?
               unset FLARE_CLOUDFLARE_API_TOKEN FLARE_CLOUDFLARE_API_TOKEN_2 FLARE_CLOUDFLARE_API_TOKEN_3 FLARE_CLOUDFLARE_API_TOKEN_4 FLARE_CLOUDFLARE_API_TOKEN_5
               case "$code" in
                 0|1)
@@ -66,7 +69,30 @@ pipelines:
               if [ -n "$DAWNFIX_ENTERPRISE_KEY" ]; then
                 export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 python3-venv >/dev/null
                 python3 -m venv /opt/dawnfix
-                /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "${DAWNFIX_PIP_SPEC:-dawnfix==$DAWNFIX_VERSION}"
+                if [ -n "${DAWNFIX_PIP_SPEC:-}" ]; then
+                  echo "dawnfix: TEST BUILD: installing $DAWNFIX_PIP_SPEC (DAWNFIX_PIP_SPEC), not the hash-pinned release"
+                  /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "$DAWNFIX_PIP_SPEC"
+                else
+                  # dawnfix and every dependency, each with its hash (templates/requirements/ci.txt of the tag's
+                  # commit, whose SHA-256 is pinned here at release time).
+                  want=bf2e22c7c86f5d5bfd60f21a3b33c12d51b8fd64bf4a78724cd8187797fbafec # pin: requirements
+                  python3 -c 'import hashlib, sys, urllib.request as u
+                tag, path, want, dest = sys.argv[1:5]
+                try:
+                    req = u.Request("https://api.github.com/repos/dawnfix/dawnfix/commits/" + tag,
+                                    headers={"Accept": "application/vnd.github.sha", "User-Agent": "dawnfix"})
+                    sha = u.urlopen(req, timeout=20).read().decode().strip()
+                except Exception:
+                    sha = ""
+                ref = sha if len(sha) == 40 else tag
+                data = u.urlopen("https://raw.githubusercontent.com/dawnfix/dawnfix/%s/%s" % (ref, path), timeout=60).read()
+                got = hashlib.sha256(data).hexdigest()
+                if got != want:
+                    sys.exit("dawnfix: %s at %s has SHA-256 %s, not the pinned %s; nothing runs" % (path, ref, got, want))
+                open(dest, "wb").write(data)
+                print("dawnfix: %s at %s, sha256 as pinned" % (path, ref))' "v$DAWNFIX_VERSION" templates/requirements/ci.txt "$want" /tmp/dawnfix-requirements.txt
+                  /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: --no-deps -r /tmp/dawnfix-requirements.txt
+                fi
                 /opt/dawnfix/bin/dawnfix run report --flare "$out/flare-ingest.json"
               else
                 echo "Hosted Flare history (status page and new-exposure email) needs an Enterprise key. Contact dawnfix@sivakoza.ai to get one."

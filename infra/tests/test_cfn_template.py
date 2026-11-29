@@ -34,7 +34,9 @@ def test_top_level(t):
     assert {"GitHubOrg", "GitHubRepo", "Branch", "Environment", "SubjectPrefix", "CreateOIDCProvider",
             "ExistingOIDCProviderArn", "LogGroupPrefix", "AlarmNamePrefix"} <= set(t["Parameters"])
     assert t["Parameters"]["Branch"]["Default"] == "main"
-    assert t["Parameters"]["LogGroupPrefix"]["Default"] == "*"
+    # L3 (security review 29 Nov 2026): no default, so "*" (every log group) is never implied.
+    assert "Default" not in t["Parameters"]["LogGroupPrefix"]
+    assert t["Parameters"]["BindWorkflow"]["Default"] == "false"
     assert t["Parameters"]["CreateOIDCProvider"]["AllowedValues"] == ["true", "false"]
 
 
@@ -89,13 +91,16 @@ def test_trust_policy(t):
     eq = st["Condition"]["StringEquals"]
     assert eq["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
     sub = eq["token.actions.githubusercontent.com:sub"]["Fn::If"]
+    assert sub[0] == "BindsWorkflow" and sub[1] == {"Ref": "AWS::NoValue"}
+    sub = sub[2]["Fn::If"]
     assert sub[0] == "HasEnvironment"
     repo = {"Repo": {"Fn::If": ["HasSubjectPrefix", {"Ref": "SubjectPrefix"},
                                 {"Fn::Sub": "repo:${GitHubOrg}/${GitHubRepo}"}]}}
     assert sub[1] == {"Fn::Sub": ["${Repo}:environment:${Environment}", repo]}
     assert sub[2] == {"Fn::Sub": ["${Repo}:ref:refs/heads/${Branch}", repo]}
-    # No StringLike anywhere: the sub is an exact match.
-    assert "StringLike" not in st["Condition"]
+    # StringLike only with BindWorkflow=true.
+    assert st["Condition"]["StringLike"]["Fn::If"][0] == "BindsWorkflow"
+    assert st["Condition"]["StringLike"]["Fn::If"][2] == {"Ref": "AWS::NoValue"}
     provider = t["Resources"]["GitHubOIDCProvider"]
     assert provider["Condition"] == "CreateProvider"
     assert provider["Properties"]["ClientIdList"] == ["sts.amazonaws.com"]
@@ -184,8 +189,8 @@ def test_log_reads_are_scoped_by_up_to_four_prefixes(t):
 
 
 def test_extra_prefixes_are_optional_patterns_ending_in_star(t):
-    # Backwards compatible: LogGroupPrefix alone, default "*", works as in 0.5.1.
-    assert t["Parameters"]["LogGroupPrefix"]["Default"] == "*"
+    # LogGroupPrefix alone works as in 0.5.1, but has no default since 0.7.0.
+    assert "Default" not in t["Parameters"]["LogGroupPrefix"]
     for n in (2, 3, 4):
         p = t["Parameters"][f"LogGroupPrefix{n}"]
         assert p["Default"] == ""
@@ -208,3 +213,33 @@ def test_every_parameter_is_in_a_group(t):
 
 def test_outputs(t):
     assert t["Outputs"]["RoleArn"]["Value"] == {"Fn::GetAtt": ["ReadRole", "Arn"]}
+
+
+@pytest.mark.parametrize("bind,env,sub,op", [
+    ("false", "", "repo:example-org/example-app:ref:refs/heads/main", "StringEquals"),
+    ("false", "prod", "repo:example-org/example-app:environment:prod", "StringEquals"),
+    ("true", "", "repo:example-org/example-app:ref:refs/heads/main:job_workflow_ref:"
+                 "dawnfix/dawnfix/.github/workflows/dawnfix.yml@*", "StringLike"),
+    ("true", "prod", "repo:example-org/example-app:environment:prod:job_workflow_ref:"
+                     "dawnfix/dawnfix/.github/workflows/dawnfix.yml@*", "StringLike"),
+])
+def test_rendered_trust_binds_the_workflow_only_when_asked(bind, env, sub, op):
+    """L3: BindWorkflow=true limits the role to the reusable Dawnfix workflow (job_workflow_ref in
+    the repository's customised OIDC sub); the rendered trust passes verify_readonly either way."""
+    import verify_readonly as vr
+    _, trust = cfn_yaml.deployed(TEMPLATE, "ReadRole", BindWorkflow=bind, Environment=env)
+    (st,) = trust["Statement"]
+    cond = st["Condition"]
+    assert cond[op]["token.actions.githubusercontent.com:sub"] == sub
+    other = "StringLike" if op == "StringEquals" else "StringEquals"
+    assert "token.actions.githubusercontent.com:sub" not in cond.get(other, {})
+    p = vr.DEFAULT_PROFILE
+    assert vr.trust_problems(trust, oidc_sub=p.oidc_sub, oidc_sub_form=p.oidc_sub_form,
+                             other_oidc=p.other_oidc, oidc_sub_like=p.oidc_sub_like) == []
+
+
+@pytest.mark.parametrize("name", ["dawnfix-read-role.yaml", "dawnfix-read-role-gitlab.yaml", "dawnfix-read-role-bitbucket.yaml"])
+def test_log_group_prefix_is_required_in_every_read_role(name):
+    """L3: no template implies "*" (every log group in the account)."""
+    p = cfn_yaml.load(TEMPLATE.parent / name)["Parameters"]["LogGroupPrefix"]
+    assert "Default" not in p

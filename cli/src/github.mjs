@@ -25,6 +25,47 @@ export function releaseSha(env = process.env, tag = TAG) {
   }
 }
 
+/**
+ * The release tag (vX.Y.Z) of dawnfix/dawnfix whose commit is `sha`: { tag } when found,
+ * { tag: '' } when the tags were read and none points at it (a fork-network or other commit
+ * GitHub also serves under dawnfix/dawnfix), or { unknown: why } when they could not be read.
+ */
+export function releaseTagOf(sha, env = process.env) {
+  if (offline(env)) return { unknown: 'offline' };
+  try {
+    const out = execFileSync('git', ['ls-remote', '--tags', `${REPO_URL}.git`, 'refs/tags/v*'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000, env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    const commits = new Map(); // tag -> commit (the peeled ^{} line wins over an annotated tag object)
+    for (const line of out.trim().split('\n')) {
+      const [obj, ref] = line.split('\t');
+      const m = /^refs\/tags\/(v\d+\.\d+\.\d+)(\^\{\})?$/.exec(ref || '');
+      if (!m || !/^[0-9a-f]{40}$/.test(obj)) continue;
+      if (m[2] || !commits.has(m[1])) commits.set(m[1], obj);
+    }
+    if (!commits.size) return { unknown: 'no release tags read' };
+    for (const [tag, commit] of commits) if (commit === sha) return { tag };
+    return { tag: '' };
+  } catch {
+    return { unknown: 'git ls-remote failed' };
+  }
+}
+
+/** 'public', 'private' or 'internal' from gh api repos/SLUG, or '' when unknown (offline, no gh, no access). */
+export function repoVisibility(slug, { cwd, env } = {}) {
+  if (!slug || offline(env)) return '';
+  const r = ghJson(['api', `repos/${slug}`], cwd, env);
+  if (!r.ok) return '';
+  const vis = String(r.value?.visibility || (r.value?.private === false ? 'public' : r.value?.private ? 'private' : ''));
+  return ['public', 'private', 'internal'].includes(vis) ? vis : '';
+}
+
+/** What a public repository makes public; printed by init and doctor (security review 29 Nov 2026, M3). */
+export const PUBLIC_REPO_WARNING = 'is a PUBLIC repository: anything Dawnfix writes there is public too: the findings artifact '
+  + '(redacted log samples, routes, alarm names), the issues and draft PRs the agent writes about production errors, and the '
+  + 'Parity and Flare job summaries (key, parameter and secret names). init turns off the findings artifact '
+  + '(upload-findings: false) and names in summaries (summary-names: false); a private repository is safer';
+
 function ghJson(args, cwd, env) {
   try {
     const out = execFileSync('gh', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 });

@@ -41,6 +41,8 @@
 #                                    and everything else works the same
 #   secrets.DAWNFIX_PR_APP_PRIVATE_KEY  private key of that App (optional)
 #   secrets.DAWNFIX_PR_TOKEN         fine-grained PAT used as PR author (optional, if no App)
+#   secrets.DAWNFIX_STATE_KEY        optional, recommended: signs the state cache (openssl rand -hex 32)
+#   vars.DAWNFIX_UPLOAD_FINDINGS     true | false; empty: true on a private repo, false on a public one
 #
 # Security split:
 #   read     - holds short-lived cloud credentials (OIDC). Runs only the deterministic
@@ -101,14 +103,20 @@ concurrency:
 # Default for every job: nothing. Each job asks for exactly what it needs.
 permissions: {}
 
-# This release of github.com/dawnfix/dawnfix. The read job installs dawnfix==DAWNFIX_VERSION
-# from PyPI and the agent jobs load their instructions from prompts/ci/ at the tag
-# v<DAWNFIX_VERSION>: code and instructions always come from the same release.
-# CORE_REF is the fallback: a tag or commit SHA of github.com/dawnfix/dawnfix. When it is set,
-# dawnfix-core is installed from git at that ref and the instructions are loaded from it.
+# This release of github.com/dawnfix/dawnfix. Every job that runs Dawnfix code installs it with
+# `pip install --require-hashes` from templates/requirements/ (dawnfix and every dependency,
+# hash-pinned), and the agent jobs load their instructions from prompts/ci/. Both are fetched
+# from the release's exact commit (the read job finds it: the commit this workflow runs from,
+# or the tag's commit), and each file must have the SHA-256 below, written at release time by
+# tools/pin-release.mjs. A moved tag or another commit fails closed: nothing runs.
+# CORE_REF: optional, the release's full commit SHA, when the job cannot find it itself.
 env:
-  DAWNFIX_VERSION: "0.6.1"
+  DAWNFIX_VERSION: "0.7.0"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
+  PIN_REQUIREMENTS: "bf2e22c7c86f5d5bfd60f21a3b33c12d51b8fd64bf4a78724cd8187797fbafec" # pin: requirements
+  PIN_REQUIREMENTS_GCP: "c6a8d3a5f72f80913050e48854b0ece71d9d1257a0ec6346b836b45a06340bee" # pin: requirements-gcp
+  PIN_PROMPT_FIX: "597ada3be6597b59c6fecf9bea42b4edcfaa08b38ca7683ea95b29f5379d4f01" # pin: prompt-fix
+  PIN_PROMPT_DIAGNOSE: "7839c237460aa198afa73c333a967c8cfe5f3d35d23576153b99f6c84b36d439" # pin: prompt-diagnose
 
 jobs:
   read:
@@ -121,6 +129,9 @@ jobs:
       id-token: write # GitHub OIDC -> AWS role / GCP WIF. The ONLY job with this.
     outputs:
       has_new: ${{ steps.tick.outputs.has_new }}
+      release_sha: ${{ steps.release.outputs.sha }}
+      fix_pr_runs_ci: ${{ steps.config.outputs.fix_pr_runs_ci }}
+      network_hosts: ${{ steps.config.outputs.network_hosts }}
       autonomy: ${{ steps.config.outputs.autonomy }}
       issues: ${{ steps.config.outputs.issues }}
       max_turns: ${{ steps.config.outputs.max_turns }}
@@ -148,44 +159,72 @@ jobs:
           echo "STATE=$RUNNER_TEMP/dawnfix/state.json" >> "$GITHUB_ENV"
           echo "OUT=$RUNNER_TEMP/dawnfix/out" >> "$GITHUB_ENV"
 
-      # The release (or the core-ref fallback) must have prompts/ci/, which the agent jobs load.
-      # Say so plainly here, before anything is installed.
-      - name: Check the release ref
+      # The exact commit of this release, which every file fetched from dawnfix/dawnfix comes
+      # from: core-ref when set (a full SHA), else the commit this reusable workflow runs from
+      # (this job's OIDC token names it), else (the copy-it-yourself template) the commit the
+      # tag v<DAWNFIX_VERSION> points at. Whichever it is, each file must match its pin above.
+      - name: Release commit
+        id: release
         run: |
-          ref="${CORE_REF:-v$DAWNFIX_VERSION}"
-          case "$ref" in
-            v|"")
-              echo "::error::DAWNFIX_VERSION is empty; this workflow file is damaged. Copy it again from github.com/dawnfix/dawnfix"
-              exit 1 ;;
-            *[!A-Za-z0-9._/-]*)
-              echo "::error::core-ref must be a tag or commit SHA of github.com/dawnfix/dawnfix, not '$ref'"
-              exit 1 ;;
-          esac
-          url="https://raw.githubusercontent.com/dawnfix/dawnfix/${ref}/prompts/ci/diagnose.md"
-          code=$(curl --silent --proto '=https' --connect-timeout 5 --max-time 20 --retry 2 \
-            -o /dev/null -w '%{http_code}' "$url") || code="${code:-000}"
-          case "$code" in
-            200) echo "dawnfix/dawnfix@$ref has prompts/ci/: ok" ;;
-            404)
-              echo "::error::github.com/dawnfix/dawnfix has no prompts/ci/ at '$ref': that ref does not exist (yet) or is older than v0.2.0. Use a release from https://github.com/dawnfix/dawnfix/tags"
-              exit 1 ;;
-            *) echo "::warning::could not check dawnfix/dawnfix@$ref (HTTP $code); going on" ;;
-          esac
+          sha=""
+          if [ -z "$DAWNFIX_VERSION" ]; then
+            echo "::error::DAWNFIX_VERSION is empty; this workflow file is damaged. Copy it again from github.com/dawnfix/dawnfix"
+            exit 1
+          fi
+          if [ -n "$CORE_REF" ]; then
+            if ! [[ "$CORE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::core-ref must be the full commit SHA of a dawnfix/dawnfix release, not '$CORE_REF'"
+              exit 1
+            fi
+            sha="$CORE_REF"
+          fi
+          if [ -z "$sha" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            claims=$(curl --silent --proto '=https' --max-time 15 \
+                -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=dawnfix-release" |
+              jq -r '.value // ""' | cut -d. -f2 |
+              python3 -c 'import base64,sys; s=sys.stdin.read().strip(); print(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)).decode())' \
+              2> /dev/null) || claims=""
+            case "$(printf '%s' "$claims" | jq -r '.job_workflow_ref // ""' 2> /dev/null)" in
+              dawnfix/dawnfix/.github/workflows/*) sha=$(printf '%s' "$claims" | jq -r '.job_workflow_sha // ""') ;;
+            esac
+          fi
+          if [ -z "$sha" ]; then
+            sha=$(git ls-remote https://github.com/dawnfix/dawnfix "refs/tags/v$DAWNFIX_VERSION" "refs/tags/v$DAWNFIX_VERSION^{}" |
+              sort -k2 | tail -1 | cut -f1) || sha=""
+          fi
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not find the commit of dawnfix v$DAWNFIX_VERSION; set core-ref to it"
+            exit 1
+          fi
+          echo "dawnfix v$DAWNFIX_VERSION: commit $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      # From PyPI by default (dawnfix==DAWNFIX_VERSION: core and the tools, one package); from
-      # git at core-ref when that is set.
-      - name: Install dawnfix
+      # dawnfix and every dependency, each with its hash (templates/requirements/ci.txt of the
+      # release commit, itself pinned above): nothing else is installed into this job, which
+      # holds the cloud credentials.
+      - name: Install dawnfix (hash-pinned)
         env:
           WANT_GCP: ${{ vars.DAWNFIX_GCP_WIF_PROVIDER != '' }}
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
         run: |
-          extra=""
-          if [ "$WANT_GCP" = "true" ]; then extra="[gcp]"; fi
-          if [ -n "$CORE_REF" ]; then
-            spec="dawnfix-core${extra} @ git+https://github.com/dawnfix/dawnfix@${CORE_REF}#subdirectory=core"
-          else
-            spec="dawnfix${extra}==${DAWNFIX_VERSION}"
-          fi
-          python -m pip install --disable-pip-version-check --quiet "$spec"
+          fetch_pinned() { # <path in dawnfix/dawnfix> <pinned sha256> <dest>
+            if ! [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::no release commit"; exit 1; fi
+            curl --silent --show-error --fail --proto '=https' --connect-timeout 5 --max-time 60 --retry 2 \
+              -o "$3" "https://raw.githubusercontent.com/dawnfix/dawnfix/$RELEASE_SHA/$1" \
+              || { echo "::error::could not load $1 from dawnfix/dawnfix@$RELEASE_SHA"; exit 1; }
+            got=$(sha256sum "$3" | cut -d' ' -f1)
+            if [ "$got" != "$2" ]; then
+              echo "::error::$1 at dawnfix/dawnfix@$RELEASE_SHA has SHA-256 $got, not the $2 pinned in this workflow; nothing runs"
+              exit 1
+            fi
+            echo "$1 at $RELEASE_SHA: sha256 $got, as pinned"
+          }
+          req=ci.txt want="$PIN_REQUIREMENTS"
+          if [ "${WANT_GCP:-false}" = "true" ]; then req=ci-gcp.txt want="$PIN_REQUIREMENTS_GCP"; fi
+          fetch_pinned "templates/requirements/$req" "$want" "$RUNNER_TEMP/dawnfix-requirements.txt"
+          python3 -m pip install --disable-pip-version-check --quiet --require-hashes --only-binary :all: \
+            --no-deps -r "$RUNNER_TEMP/dawnfix-requirements.txt"
           dawnfix --version
 
       # `dawnfix config --json` prints the resolved config (defaults filled in), so this
@@ -219,6 +258,9 @@ jobs:
               echo "$k=$(jq -r --arg k "$k" '.limits[$k] | floor' "$cfg")"
             done
             echo "test_command=$(jq -r '.test.command // ""' "$cfg")"
+            # The fix agent's sandbox network: registries from a fixed table (test.network), [] by default.
+            echo "network_hosts=$(jq -c '.test.network_hosts // []' "$cfg")"
+            echo "fix_pr_runs_ci=$(jq -r '.fix_pr_runs_ci // false' "$cfg")"
           } >> "$GITHUB_OUTPUT"
           schedule=$(jq -r '.schedule' "$cfg")
           if [ -n "$TRIGGER_CRON" ] && [ "$(echo "$TRIGGER_CRON" | xargs)" != "$(echo "$schedule" | xargs)" ]; then
@@ -227,6 +269,38 @@ jobs:
           if [ "$autonomy" = "draft-pr" ] && [ "$(jq -r '.test.command // ""' "$cfg")" = "" ]; then
             echo "::warning::autonomy is draft-pr but .dawnfix.yml has no test.command; the fix job can only open issues"
           fi
+
+      # A public repo makes its artifacts, issues, pull requests and job summaries public. There
+      # findings.json (redacted log samples) is not uploaded and no agent runs, unless
+      # upload-findings is true. A visibility that cannot be read counts as public.
+      - name: Public or private repo
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_PRIVATE: ${{ github.event.repository.private }}
+          UPLOAD_FINDINGS: ${{ vars.DAWNFIX_UPLOAD_FINDINGS }}
+        run: |
+          private="$EVENT_PRIVATE"
+          if [ "$private" != true ] && [ "$private" != false ]; then
+            private=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.private' 2> /dev/null || echo unknown)
+          fi
+          case "$UPLOAD_FINDINGS" in
+            true|false) upload="$UPLOAD_FINDINGS" ;;
+            "") if [ "$private" = true ]; then upload=true; else upload=false; fi ;;
+            *) echo "::error::upload-findings must be true, false or empty, not '$UPLOAD_FINDINGS'"; exit 2 ;;
+          esac
+          if [ "$private" != true ]; then
+            msg="This repository is public (or its visibility could not be read): Dawnfix's artifacts, issues, pull requests and job summaries here are visible to everyone."
+            if [ "$upload" = true ]; then
+              msg="$msg upload-findings is true: findings.json (redacted log samples) is uploaded and the agent's issues and PRs are public."
+            else
+              msg="$msg findings.json is not uploaded and no agent runs; set upload-findings: true to run it anyway."
+            fi
+            echo "::warning::$msg"
+            printf '%s\n' "$msg" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
+          echo "private=$private" >> "$GITHUB_OUTPUT"
+          echo "upload=$upload" >> "$GITHUB_OUTPUT"
 
       # Cloud credentials: short-lived, read-only, scoped to this repo's default branch by the
       # role's trust policy. Skipped entirely when no role is given.
@@ -249,21 +323,41 @@ jobs:
       # State = known fingerprints. Caches are immutable, so every run saves under a new key
       # and restores the newest one by prefix. The "v1" tracks the fingerprint format:
       # bump it and every repo starts fresh.
+      # With the DAWNFIX_STATE_KEY secret, state.json and budget.json carry an HMAC signature
+      # (.sig) that the tick checks: another workflow on the default branch can save a cache
+      # under these names, but not sign it.
       - name: Restore state
         id: restore
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: ${{ runner.temp }}/dawnfix/state.json
+          path: |
+            ${{ runner.temp }}/dawnfix/state.json
+            ${{ runner.temp }}/dawnfix/state.json.sig
           key: dawnfix-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: dawnfix-state-v1-
+
+      # Agent runs today (limits.agent_runs_per_day), saved after every tick: the state of a
+      # tick that found something is saved only after the agent's job succeeded.
+      - name: Restore the agent-run budget
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ runner.temp }}/dawnfix/budget.json
+            ${{ runner.temp }}/dawnfix/budget.json.sig
+          key: dawnfix-budget-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: dawnfix-budget-v1-
 
       - name: Tick
         id: tick
         env:
           CACHE_HIT: ${{ steps.restore.outputs.cache-matched-key != '' }}
+          UPLOAD: ${{ steps.visibility.outputs.upload }}
+          DAWNFIX_STATE_KEY: ${{ secrets.DAWNFIX_STATE_KEY }}
         run: |
           mkdir -p "$OUT"
-          args=(tick --config .dawnfix.yml --state "$STATE" --out "$OUT/findings.json" --ingest-out "$OUT/ingest.json")
+          args=(tick --config .dawnfix.yml --state "$STATE" --out "$OUT/findings.json" --ingest-out "$OUT/ingest.json"
+                --budget "$RUNNER_TEMP/dawnfix/budget.json" --sign-key-env DAWNFIX_STATE_KEY)
+          if [ "$UPLOAD" != "true" ]; then args+=(--no-agent); fi
           baseline=false
           if [ "$BASELINE" = "true" ]; then
             baseline=true
@@ -308,23 +402,38 @@ jobs:
         if: steps.tick.outcome == 'success' && env.DRY_RUN != 'true' && steps.tick.outputs.has_new != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: ${{ runner.temp }}/dawnfix/state.json
+          path: |
+            ${{ runner.temp }}/dawnfix/state.json
+            ${{ runner.temp }}/dawnfix/state.json.sig
           key: dawnfix-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save the agent-run budget
+        if: steps.tick.outcome == 'success' && env.DRY_RUN != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ runner.temp }}/dawnfix/budget.json
+            ${{ runner.temp }}/dawnfix/budget.json.sig
+          key: dawnfix-budget-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Hand the state to the save-state job
         if: steps.tick.outputs.has_new == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dawnfix-state
-          path: ${{ runner.temp }}/dawnfix/state.json
+          path: |
+            ${{ runner.temp }}/dawnfix/state.json
+            ${{ runner.temp }}/dawnfix/state.json.sig
           retention-days: 1
           if-no-files-found: error
           overwrite: true
 
       # findings.json holds redacted samples (none in phi_mode). It stays in this repo's
-      # Actions storage, readable by anyone with read access to the repo, for 3 days.
+      # Actions storage, readable by anyone with read access to the repo, for 3 days. On a
+      # public repo that is everyone: there it is uploaded only with upload-findings: true
+      # (the tick hands nothing to an agent otherwise, so has_new is false).
       - name: Upload findings
-        if: steps.tick.outputs.has_new == 'true'
+        if: steps.tick.outputs.has_new == 'true' && steps.visibility.outputs.upload == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dawnfix-findings
@@ -543,29 +652,33 @@ jobs:
           echo "model=$model" >> "$GITHUB_OUTPUT"
 
       # The agent's instructions: prompts/ci/fix.md from github.com/dawnfix/dawnfix at this
-      # release's tag, or at core-ref (the same ref dawnfix-core comes from). Fetched before the
-      # agent starts, outside the sandbox, and logged with its SHA-256 so every run says what it
-      # was told.
+      # release's commit (the read job found it), with the SHA-256 pinned in this workflow.
+      # Fetched before the agent starts, outside the sandbox.
       - name: Load the agent's instructions (prompts/ci/fix.md)
         id: instructions
         if: steps.cap.outputs.capped == 'false'
         env:
           PROMPT_NAME: fix
+          PROMPT_PIN: ${{ env.PIN_PROMPT_FIX }}
+          RELEASE_SHA: ${{ needs.read.outputs.release_sha }}
         run: |
           file="$RUNNER_TEMP/dawnfix-instructions.md"
-          ref="${CORE_REF:-v$DAWNFIX_VERSION}"
-          url="https://raw.githubusercontent.com/dawnfix/dawnfix/${ref}/prompts/ci/${PROMPT_NAME}.md"
-          code=$(curl --silent --show-error --proto '=https' --connect-timeout 5 --max-time 30 \
-            --retry 2 -o "$file" -w '%{http_code}' "$url") || code="${code:-000}"
-          case "$code" in
-            200) ;;
-            404) echo "::error::github.com/dawnfix/dawnfix has no prompts/ci/$PROMPT_NAME.md at '$ref': that ref does not exist (yet) or is older than v0.2.0. Use a release from https://github.com/dawnfix/dawnfix/tags"; exit 1 ;;
-            *) echo "::error::could not load $url (HTTP $code); the agent does not run without its instructions"; exit 1 ;;
-          esac
+          fetch_pinned() { # <path in dawnfix/dawnfix> <pinned sha256> <dest>
+            if ! [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::no release commit"; exit 1; fi
+            curl --silent --show-error --fail --proto '=https' --connect-timeout 5 --max-time 60 --retry 2 \
+              -o "$3" "https://raw.githubusercontent.com/dawnfix/dawnfix/$RELEASE_SHA/$1" \
+              || { echo "::error::could not load $1 from dawnfix/dawnfix@$RELEASE_SHA"; exit 1; }
+            got=$(sha256sum "$3" | cut -d' ' -f1)
+            if [ "$got" != "$2" ]; then
+              echo "::error::$1 at dawnfix/dawnfix@$RELEASE_SHA has SHA-256 $got, not the $2 pinned in this workflow; nothing runs"
+              exit 1
+            fi
+            echo "$1 at $RELEASE_SHA: sha256 $got, as pinned"
+          }
+          fetch_pinned "prompts/ci/$PROMPT_NAME.md" "$PROMPT_PIN" "$file"
           if ! head -1 "$file" | grep -qxF "<!-- dawnfix:ci-prompt $PROMPT_NAME -->"; then
-            echo "::error::$url is not the Dawnfix $PROMPT_NAME prompt"; exit 1
+            echo "::error::prompts/ci/$PROMPT_NAME.md is not the Dawnfix $PROMPT_NAME prompt"; exit 1
           fi
-          echo "instructions: prompts/ci/$PROMPT_NAME.md at $ref, sha256 $(sha256sum "$file" | cut -d' ' -f1)"
           delim="DAWNFIX_PROMPT_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
           { echo "text<<$delim"; cat "$file"; echo; echo "$delim"; } >> "$GITHUB_OUTPUT"
 
@@ -585,25 +698,29 @@ jobs:
         uses: anthropics/claude-code-action@d70510b174a1244958df0b03166a54912811f3e6 # v1.0.264
         env:
           DAWNFIX_AUTONOMY: ${{ env.AUTONOMY }}
+          # Claude Code strips its credentials from the environment of the commands it runs.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
         with:
           anthropic_api_key: ${{ secrets.DAWNFIX_AI_API_KEY || secrets.ANTHROPIC_API_KEY }} # the second is the deprecated fallback
           github_token: ${{ github.token }} # skips the Claude GitHub App OIDC exchange (no id-token here)
           # --setting-sources user: ignore allow rules in the repo's own .claude/settings.json,
           # so a repo file cannot widen what the agent may run. The `settings` input below is
           # applied as user settings, which is also why strictAllowlist is honored.
+          # --strict-mcp-config: no MCP server from the repo's .mcp.json or anywhere else.
           claude_args: >-
             --model ${{ steps.ai.outputs.model }}
             --max-turns ${{ needs.read.outputs.max_turns }}
             --allowedTools "Read,Glob,Grep,Edit(./**)${{ env.TEST_CMD != '' && format(',Bash({0}:*)', env.TEST_CMD) || '' }}"
-            --disallowedTools "WebFetch,WebSearch,Bash(curl:*),Bash(wget:*),Bash(git:*),Bash(gh:*)"
+            --disallowedTools "WebFetch,WebSearch,Bash(curl:*),Bash(wget:*),Bash(git:*),Bash(gh:*),Bash(glab:*)"
             --setting-sources user
+            --strict-mcp-config
           settings: |
             {
               "permissions": {
                 "deny": [
                   "WebFetch", "WebSearch",
                   "Bash(curl:*)", "Bash(wget:*)", "Bash(nc:*)", "Bash(ssh:*)",
-                  "Bash(git:*)", "Bash(gh:*)",
+                  "Bash(git:*)", "Bash(gh:*)", "Bash(glab:*)",
                   "Read(./.git/**)", "Edit(./.git/**)", "Write(./.git/**)",
                   "Edit(./.dawnfix-publish/**)", "Write(./.dawnfix-publish/**)",
                   "Edit(~/.*)", "Edit(~/.*/**)", "Edit(//tmp/**)", "Write(//tmp/**)",
@@ -611,7 +728,11 @@ jobs:
                   "Edit(//etc/**)", "Write(//etc/**)",
                   "Read(~/.gitconfig)", "Read(~/.config/gh/**)",
                   "Edit(./.github/**)", "Edit(./.dawnfix.yml)",
-                  "Edit(./.claude/**)", "Edit(./.mcp.json)"
+                  "Edit(./.claude/**)", "Edit(./.mcp.json)",
+                  "Edit(./.gitlab-ci.yml)", "Edit(./bitbucket-pipelines.yml)", "Edit(./.circleci/**)",
+                  "Read(//proc/**)", "Read(//sys/**)", "Bash(env:*)", "Bash(printenv:*)", "Bash(export:*)",
+                  "Bash(set:*)", "Bash(declare:*)", "Bash(typeset:*)", "Bash(compgen:*)", "Bash(cat /proc:*)",
+                  "Bash(strings /proc:*)", "Bash(ps:*)"
                 ]
               },
               "sandbox": {
@@ -621,14 +742,7 @@ jobs:
                 "autoAllowBashIfSandboxed": false,
                 "network": {
                   "strictAllowlist": true,
-                  "allowedDomains": [
-                    "registry.npmjs.org", "registry.yarnpkg.com",
-                    "pypi.org", "files.pythonhosted.org",
-                    "proxy.golang.org", "sum.golang.org",
-                    "rubygems.org", "index.rubygems.org",
-                    "crates.io", "index.crates.io", "static.crates.io",
-                    "repo.maven.apache.org", "repo1.maven.org"
-                  ]
+                  "allowedDomains": ${{ needs.read.outputs.network_hosts || '[]' }}
                 }
               }
             }
@@ -747,6 +861,7 @@ jobs:
       TEST_CMD: ${{ needs.read.outputs.test_command }}
       AUTONOMY: ${{ needs.read.outputs.autonomy }}
       ISSUES: ${{ needs.read.outputs.issues }}
+      FIX_PR_RUNS_CI: ${{ needs.read.outputs.fix_pr_runs_ci }}
     steps:
       - name: Fresh checkout for publishing
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -810,7 +925,13 @@ jobs:
           creds='sk-ant-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(AKIA|ASIA)[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|dp_[A-Za-z0-9_-]{43}'
           cd "$PUB_DIR"
           g() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
-          commit() { g -c user.name="dawnfix" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q --no-verify -m "$1"; }
+          # [skip ci] (unless .dawnfix.yml says fix_pr_runs_ci: true), on its own line of each
+          # commit message: GitHub runs no push or pull_request workflow for these commits, so
+          # your CI does not run AI-written code with your repo's secrets before a person has
+          # read it. Someone pushes a commit to the branch to run CI, once they have.
+          skip=(-m "[skip ci]")
+          if [ "$FIX_PR_RUNS_CI" = "true" ]; then skip=(); fi
+          commit() { g -c user.name="dawnfix" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q --no-verify -m "$1" "${skip[@]}"; }
 
           # Refused outright, nothing published: a path in .git or .github/workflows, a
           # symlink or submodule, a binary file. Tests and fixes are plain text files.
@@ -951,6 +1072,10 @@ jobs:
             commit "test: reproduce $title (dawnfix $fp)"
             take "${fixes[@]}"
             commit "fix: $title (dawnfix $fp)"
+            if [ "${#skip[@]}" -gt 0 ]; then
+              printf '\n## CI\nCI did not run on this pull request by itself: its commits say [skip ci], because the code is AI-written and your CI holds your credentials. Read the change, then push a commit to %s (an empty one will do: %s) to run CI.\n' \
+                "\`$branch\`" "\`git commit --allow-empty -m \"run ci\"\`" >> "$body"
+            fi
 
             # Nothing that looks like a credential, anywhere in the files this PR changes: the
             # whole file, not only the changed lines (matches are not printed).
@@ -991,6 +1116,31 @@ jobs:
         with:
           app-id: ${{ vars.DAWNFIX_PR_APP_ID }}
           private-key: ${{ secrets.DAWNFIX_PR_APP_PRIVATE_KEY }}
+
+      # dawnfix (hash-pinned, as in the read job) for `dawnfix run guard-text`: every title and
+      # body the agent wrote is checked for this run's secrets and credential shapes before it
+      # is posted (one is found: that entry is not posted), and its mentions, images and
+      # outside links are neutralised.
+      - name: Install dawnfix (hash-pinned)
+        env:
+          RELEASE_SHA: ${{ needs.read.outputs.release_sha }}
+        run: |
+          fetch_pinned() { # <path in dawnfix/dawnfix> <pinned sha256> <dest>
+            if ! [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::no release commit"; exit 1; fi
+            curl --silent --show-error --fail --proto '=https' --connect-timeout 5 --max-time 60 --retry 2 \
+              -o "$3" "https://raw.githubusercontent.com/dawnfix/dawnfix/$RELEASE_SHA/$1" \
+              || { echo "::error::could not load $1 from dawnfix/dawnfix@$RELEASE_SHA"; exit 1; }
+            got=$(sha256sum "$3" | cut -d' ' -f1)
+            if [ "$got" != "$2" ]; then
+              echo "::error::$1 at dawnfix/dawnfix@$RELEASE_SHA has SHA-256 $got, not the $2 pinned in this workflow; nothing runs"
+              exit 1
+            fi
+            echo "$1 at $RELEASE_SHA: sha256 $got, as pinned"
+          }
+          fetch_pinned templates/requirements/ci.txt "$PIN_REQUIREMENTS" "$RUNNER_TEMP/dawnfix-requirements.txt"
+          python3 -m pip install --disable-pip-version-check --quiet --require-hashes --only-binary :all: \
+            --no-deps -r "$RUNNER_TEMP/dawnfix-requirements.txt"
+          dawnfix --version
 
       # The only step with the PR author token. It runs git only in the fresh checkout, whose
       # .git the agent never saw, and pushes exactly the commits the Commit step planned, to
@@ -1049,6 +1199,22 @@ jobs:
             esac
           }
 
+          # Agent-written text, last check before gh posts it (nothing is posted when in doubt): no secret of this
+          # step (the AI key, the tokens, the Enterprise key) or credential shape, mentions,
+          # images and outside links neutralised. guarded <title> <body>: sets $gtitle.
+          guarded() {
+            local tf="$CAPTURE/title.txt"
+            printf '%s' "$1" > "$tf"
+            if ! dawnfix run guard-text --title --secret-env SCAN_AI_KEY --secret-env SCAN_AI_KEY_FALLBACK \
+                 --secret-env SCAN_PAT --secret-env SCAN_GH --secret-env SCAN_ENTERPRISE_KEY "$tf" \
+               || ! dawnfix run guard-text --link-prefix "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+                 --secret-env SCAN_AI_KEY --secret-env SCAN_AI_KEY_FALLBACK --secret-env SCAN_PAT \
+                 --secret-env SCAN_GH --secret-env SCAN_ENTERPRISE_KEY "$2"; then
+              return 1
+            fi
+            gtitle=$(cat "$tf")
+          }
+
           labels_ready=false
           ensure_labels() {
             if [ "$labels_ready" = true ]; then return 0; fi
@@ -1062,6 +1228,11 @@ jobs:
               echo "report.issues is $ISSUES; GitHub issue for $1 skipped (adapter not in this version)"
               return 0
             fi
+            if ! guarded "$2" "$3"; then
+              echo "::error::$1: the issue text holds something that looks like a credential; not posted"
+              failed=1
+              return 0
+            fi
             ensure_labels
             local existing
             existing=$(GH_TOKEN="$ISSUE_TOKEN" gh issue list --state open --label dawnfix --search "$1 in:title" \
@@ -1069,7 +1240,7 @@ jobs:
             if [ -n "$existing" ]; then
               GH_TOKEN="$ISSUE_TOKEN" gh issue comment "$existing" --body-file "$3"
             else
-              GH_TOKEN="$ISSUE_TOKEN" gh issue create --title "dawnfix: $2 ($1)" --label dawnfix --label AI-generated --body-file "$3"
+              GH_TOKEN="$ISSUE_TOKEN" gh issue create --title "dawnfix: $gtitle ($1)" --label dawnfix --label AI-generated --body-file "$3"
             fi
           }
 
@@ -1090,6 +1261,11 @@ jobs:
             prior=$(GH_TOKEN="$ISSUE_TOKEN" gh pr list --state all --head "$branch" --json number,state --jq '.[0] | select(.) | "\(.number) \(.state)"')
             if [ -n "$prior" ]; then
               if [ "${prior#* }" = "OPEN" ]; then
+                if ! guarded "$title" "$body"; then
+                  echo "::error::$fp: the comment holds something that looks like a credential; not posted"
+                  failed=1
+                  continue
+                fi
                 GH_TOKEN="$ISSUE_TOKEN" gh pr comment "${prior%% *}" --body-file "$body"
                 echo "$fp: PR #${prior%% *} is already open; commented the new analysis there"
               else
@@ -1112,6 +1288,11 @@ jobs:
               failed=1
               continue
             fi
+            if ! guarded "$title" "$body"; then
+              echo "::error::$fp: the PR title or description holds something that looks like a credential; nothing pushed"
+              failed=1
+              continue
+            fi
             if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || [ "$(g rev-parse --verify -q "refs/heads/$branch")" != "$sha" ]; then
               echo "::error::$fp: $branch is not the commit the Commit step made; nothing pushed"
               failed=1
@@ -1127,7 +1308,7 @@ jobs:
             fi
             ensure_labels
             url=$(GH_TOKEN="$PR_TOKEN" gh pr create --draft --base "$BASE" --head "$branch" \
-              --label dawnfix --label AI-generated --title "dawnfix: $title" --body-file "$body")
+              --label dawnfix --label AI-generated --title "dawnfix: $gtitle" --body-file "$body")
             opened="$opened"$'\n'"$fp $url"
             echo "$fp: opened $url"
             post_pr "$fp" "$url" open
@@ -1202,26 +1383,31 @@ jobs:
           echo "AI: $provider, model $model"
           echo "model=$model" >> "$GITHUB_OUTPUT"
 
-      # The agent's instructions: prompts/ci/diagnose.md at the release ref (see the fix job).
+      # The agent's instructions: prompts/ci/diagnose.md at the release commit, pinned (see the fix job).
       - name: Load the agent's instructions (prompts/ci/diagnose.md)
         id: instructions
         env:
           PROMPT_NAME: diagnose
+          PROMPT_PIN: ${{ env.PIN_PROMPT_DIAGNOSE }}
+          RELEASE_SHA: ${{ needs.read.outputs.release_sha }}
         run: |
           file="$RUNNER_TEMP/dawnfix-instructions.md"
-          ref="${CORE_REF:-v$DAWNFIX_VERSION}"
-          url="https://raw.githubusercontent.com/dawnfix/dawnfix/${ref}/prompts/ci/${PROMPT_NAME}.md"
-          code=$(curl --silent --show-error --proto '=https' --connect-timeout 5 --max-time 30 \
-            --retry 2 -o "$file" -w '%{http_code}' "$url") || code="${code:-000}"
-          case "$code" in
-            200) ;;
-            404) echo "::error::github.com/dawnfix/dawnfix has no prompts/ci/$PROMPT_NAME.md at '$ref': that ref does not exist (yet) or is older than v0.2.0. Use a release from https://github.com/dawnfix/dawnfix/tags"; exit 1 ;;
-            *) echo "::error::could not load $url (HTTP $code); the agent does not run without its instructions"; exit 1 ;;
-          esac
+          fetch_pinned() { # <path in dawnfix/dawnfix> <pinned sha256> <dest>
+            if ! [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::no release commit"; exit 1; fi
+            curl --silent --show-error --fail --proto '=https' --connect-timeout 5 --max-time 60 --retry 2 \
+              -o "$3" "https://raw.githubusercontent.com/dawnfix/dawnfix/$RELEASE_SHA/$1" \
+              || { echo "::error::could not load $1 from dawnfix/dawnfix@$RELEASE_SHA"; exit 1; }
+            got=$(sha256sum "$3" | cut -d' ' -f1)
+            if [ "$got" != "$2" ]; then
+              echo "::error::$1 at dawnfix/dawnfix@$RELEASE_SHA has SHA-256 $got, not the $2 pinned in this workflow; nothing runs"
+              exit 1
+            fi
+            echo "$1 at $RELEASE_SHA: sha256 $got, as pinned"
+          }
+          fetch_pinned "prompts/ci/$PROMPT_NAME.md" "$PROMPT_PIN" "$file"
           if ! head -1 "$file" | grep -qxF "<!-- dawnfix:ci-prompt $PROMPT_NAME -->"; then
-            echo "::error::$url is not the Dawnfix $PROMPT_NAME prompt"; exit 1
+            echo "::error::prompts/ci/$PROMPT_NAME.md is not the Dawnfix $PROMPT_NAME prompt"; exit 1
           fi
-          echo "instructions: prompts/ci/$PROMPT_NAME.md at $ref, sha256 $(sha256sum "$file" | cut -d' ' -f1)"
           delim="DAWNFIX_PROMPT_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
           { echo "text<<$delim"; cat "$file"; echo; echo "$delim"; } >> "$GITHUB_OUTPUT"
 
@@ -1233,6 +1419,8 @@ jobs:
       - name: Diagnose
         id: claude
         uses: anthropics/claude-code-action@d70510b174a1244958df0b03166a54912811f3e6 # v1.0.264
+        env:
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
         with:
           anthropic_api_key: ${{ secrets.DAWNFIX_AI_API_KEY || secrets.ANTHROPIC_API_KEY }} # the second is the deprecated fallback
           github_token: ${{ github.token }} # skips the Claude GitHub App OIDC exchange (no id-token here)
@@ -1242,6 +1430,7 @@ jobs:
             --allowedTools "Read,Glob,Grep,Edit(./.dawnfix-run/out/**)"
             --disallowedTools "Bash,WebFetch,WebSearch,NotebookEdit"
             --setting-sources user
+            --strict-mcp-config
           settings: |
             {
               "permissions": {
@@ -1252,7 +1441,9 @@ jobs:
                   "Edit(//tmp/**)", "Write(//tmp/**)",
                   "Edit(//home/runner/work/_actions/**)", "Edit(//home/runner/work/_temp/**)",
                   "Edit(./.github/**)", "Edit(./.dawnfix.yml)",
-                  "Edit(./.claude/**)", "Edit(./.mcp.json)"
+                  "Edit(./.claude/**)", "Edit(./.mcp.json)",
+                  "Edit(./.gitlab-ci.yml)", "Edit(./bitbucket-pipelines.yml)", "Edit(./.circleci/**)",
+                  "Read(//proc/**)", "Read(//sys/**)"
                 ]
               }
             }
@@ -1272,6 +1463,32 @@ jobs:
             "none" only) and one ${{ env.RUN_DIR }}/out/<fingerprint>.md issue body per issue
             entry. The workflow files the issues.
 
+      # dawnfix (hash-pinned, as in the read job) for `dawnfix run guard-text`: every title and
+      # body the agent wrote is checked for this run's secrets and credential shapes before it
+      # is posted (one is found: that entry is not posted), and its mentions, images and
+      # outside links are neutralised.
+      - name: Install dawnfix (hash-pinned)
+        if: steps.claude.outcome == 'success'
+        env:
+          RELEASE_SHA: ${{ needs.read.outputs.release_sha }}
+        run: |
+          fetch_pinned() { # <path in dawnfix/dawnfix> <pinned sha256> <dest>
+            if ! [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::no release commit"; exit 1; fi
+            curl --silent --show-error --fail --proto '=https' --connect-timeout 5 --max-time 60 --retry 2 \
+              -o "$3" "https://raw.githubusercontent.com/dawnfix/dawnfix/$RELEASE_SHA/$1" \
+              || { echo "::error::could not load $1 from dawnfix/dawnfix@$RELEASE_SHA"; exit 1; }
+            got=$(sha256sum "$3" | cut -d' ' -f1)
+            if [ "$got" != "$2" ]; then
+              echo "::error::$1 at dawnfix/dawnfix@$RELEASE_SHA has SHA-256 $got, not the $2 pinned in this workflow; nothing runs"
+              exit 1
+            fi
+            echo "$1 at $RELEASE_SHA: sha256 $got, as pinned"
+          }
+          fetch_pinned templates/requirements/ci.txt "$PIN_REQUIREMENTS" "$RUNNER_TEMP/dawnfix-requirements.txt"
+          python3 -m pip install --disable-pip-version-check --quiet --require-hashes --only-binary :all: \
+            --no-deps -r "$RUNNER_TEMP/dawnfix-requirements.txt"
+          dawnfix --version
+
       # result.json (written by the agent; prompts/ci/diagnose.md step 5):
       #   {"schema": "dawnfix.result/1", "results": [
       #     {"fingerprint": "<16 hex, from findings.json>", "action": "issue" | "none",
@@ -1285,6 +1502,7 @@ jobs:
         if: steps.claude.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
+          SCAN_AI_KEY: ${{ secrets.DAWNFIX_AI_API_KEY || secrets.ANTHROPIC_API_KEY }} # scanned for, never posted
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
@@ -1333,6 +1551,7 @@ jobs:
           }
 
           filed=0
+          unsafe=0
           seen=""
           count=$(jq '.results | length' "$result")
           for i in $(seq 0 $((count - 1))); do
@@ -1362,6 +1581,17 @@ jobs:
             [ -f "$body" ] || echo "(no body written)" > "$body"
             grep -q "dawnfix:fingerprint=$fp" "$body" || printf '\n<!-- dawnfix:fingerprint=%s -->\n' "$fp" >> "$body"
             printf '\n\n---\nDiagnosed by Dawnfix. AI-generated: verify before acting. Run: %s\n' "$RUN_URL" >> "$body"
+            # Last check before posting (nothing is filed when in doubt): no secret of this job or credential shape;
+            # mentions, images and outside links neutralised.
+            printf '%s' "$title" > "$RUN_DIR/out/.title"
+            if ! dawnfix run guard-text --title --secret-env SCAN_AI_KEY --secret-env GH_TOKEN "$RUN_DIR/out/.title" \
+               || ! dawnfix run guard-text --link-prefix "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+                    --secret-env SCAN_AI_KEY --secret-env GH_TOKEN "$body"; then
+              echo "::error::$fp: the issue text holds something that looks like a credential; not filed"
+              unsafe=1
+              continue
+            fi
+            title=$(cat "$RUN_DIR/out/.title")
 
             ensure_labels
             existing=$(gh issue list --state open --label dawnfix --search "$fp in:title" --json number --jq '.[0].number // empty')
@@ -1374,6 +1604,7 @@ jobs:
             fi
           done
           echo "dawnfix: $filed new issue(s) filed"
+          if [ "$unsafe" = 1 ]; then exit 1; fi
 
   # The state of a tick that found something new (known fingerprints, baselines), saved only
   # when the agent's job handled it: the diagnose job filed its issues, or the publish job its
@@ -1399,7 +1630,9 @@ jobs:
       - name: Save state
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: ${{ runner.temp }}/dawnfix/state.json
+          path: |
+            ${{ runner.temp }}/dawnfix/state.json
+            ${{ runner.temp }}/dawnfix/state.json.sig
           key: dawnfix-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   # A dawnfix/<fingerprint> PR was merged or closed: tell the hosted service, so the status

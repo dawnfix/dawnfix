@@ -216,6 +216,15 @@ RECEIPT_WRITE_ACTIONS = tuple(dict.fromkeys(WRITE_ACTIONS + VALUE_READS + (
 _SUBJECT = r"repo:[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:@[0-9]{1,20})?/[A-Za-z0-9_.-]{1,100}(?:@[0-9]{1,20})?"
 PARITY_SUB = re.compile(rf"^{_SUBJECT}:(?:ref:refs/heads/[A-Za-z0-9_./-]{{1,255}}|environment:[A-Za-z0-9_. -]{{1,255}})$")
 RECEIPT_SUB = re.compile(rf"^{_SUBJECT}:environment:[A-Za-z0-9_. -]{{1,255}}$")
+# The dawnfix read role: the branch or environment form (StringEquals), as Parity. With
+# BindWorkflow=true (the repository's OIDC sub template includes job_workflow_ref), the one
+# StringLike form allowed: that subject followed by the reusable Dawnfix workflow at any ref.
+DAWNFIX_SUB = PARITY_SUB
+DAWNFIX_WORKFLOW_SUB = re.compile(
+    rf"^{_SUBJECT}:(?:ref:refs/heads/[A-Za-z0-9_./-]{{1,255}}|environment:[A-Za-z0-9_. -]{{1,255}})"
+    r":job_workflow_ref:dawnfix/dawnfix/\.github/workflows/dawnfix\.yml@\*$")
+GITHUB_AUD = "sts.amazonaws.com"
+GITLAB_AUD = re.compile(r"^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/?$")
 
 
 @dataclass(frozen=True)
@@ -235,12 +244,20 @@ class RoleProfile:
     alarm_scoped: frozenset[str] = frozenset()
     # With oidc_sub: the CI OIDC issuers the trust may name besides GitHub (gitlab, bitbucket).
     other_oidc: tuple[str, ...] = ()
+    # With oidc_sub: a StringLike sub form also accepted (the dawnfix role's BindWorkflow form).
+    oidc_sub_like: re.Pattern | None = None
 
 
 ROLE_PROFILES: dict[str, RoleProfile] = {
     "dawnfix": RoleProfile("dawnfix", REQUIRED_READ_ACTIONS, EXPECTED_READ_ACTIONS, WRITE_ACTIONS,
                              READ_ONLY_PATTERNS, frozenset(LOG_GROUP_SCOPED),
-                             alarm_scoped=frozenset({DESCRIBE_ALARMS})),
+                             oidc_sub=DAWNFIX_SUB,
+                             oidc_sub_form="repo:ORG/REPO (or repo:ORG@ID/REPO@ID):ref:refs/heads/BRANCH or :environment:NAME"
+                                           " (StringEquals), or that followed by :job_workflow_ref:dawnfix/dawnfix/"
+                                           ".github/workflows/dawnfix.yml@* (StringLike, BindWorkflow=true)",
+                             alarm_scoped=frozenset({DESCRIBE_ALARMS}),
+                             other_oidc=("gitlab", "bitbucket"),
+                             oidc_sub_like=DAWNFIX_WORKFLOW_SUB),
     "fleet": RoleProfile("fleet", FLEET_REQUIRED_ACTIONS, (), FLEET_WRITE_ACTIONS, FLEET_READ_ONLY_PATTERNS,
                          frozenset(), external_id_required=True),
     "parity": RoleProfile("parity", PARITY_REQUIRED_ACTIONS, PARITY_EXPECTED_ACTIONS, PARITY_WRITE_ACTIONS,
@@ -473,6 +490,8 @@ def _ci_oidc_problems(kind: str, issuer: str, cond: dict, expect_sub: str | None
     auds = keys.get(f"{issuer}:aud")
     if not auds:
         problems.append(f"{name} OIDC trust without an aud condition")
+    elif kind == "gitlab" and any(op != "StringEquals" or not all(GITLAB_AUD.match(str(v)) for v in vs) for op, vs in auds):
+        problems.append(f"{name} OIDC aud is not the exact GitLab URL (https://HOST, StringEquals)")
     elif kind == "bitbucket" and any(op != "StringEquals" or not all(BITBUCKET_AUD.match(str(v)) for v in vs) for op, vs in auds):
         problems.append(f"{name} OIDC aud is not one workspace's audience (ari:cloud:bitbucket::workspace/UUID)")
     subs = keys.get(f"{issuer}:sub")
@@ -495,7 +514,8 @@ def _ci_oidc_problems(kind: str, issuer: str, cond: dict, expect_sub: str | None
 
 
 def trust_problems(trust: dict, external_id_required: bool = False, oidc_sub: re.Pattern | None = None,
-                   oidc_sub_form: str = "", expect_sub: str | None = None, other_oidc=()) -> list[str]:
+                   oidc_sub_form: str = "", expect_sub: str | None = None, other_oidc=(),
+                   oidc_sub_like: re.Pattern | None = None) -> list[str]:
     """With oidc_sub: the role must trust GitHub OIDC only (or, with other_oidc, GitLab or
     Bitbucket OIDC), with subs of the template's form (and equal to expect_sub when given)."""
     problems = []
@@ -540,8 +560,12 @@ def trust_problems(trust: dict, external_id_required: bool = False, oidc_sub: re
             for k, v in kv.items():
                 keys.setdefault(k, []).append((op, _as_list(v)))
         oidc_statements += 1
-        if f"{GITHUB_OIDC}:aud" not in keys:
+        auds = keys.get(f"{GITHUB_OIDC}:aud")
+        if not auds:
             problems.append("GitHub OIDC trust without an aud condition")
+        elif any(op not in ("StringEquals", "StringLike") or any(str(v) != GITHUB_AUD for v in vs) for op, vs in auds):
+            # The literal value: under StringLike it has no wildcard to widen it.
+            problems.append(f"GitHub OIDC aud is not exactly {GITHUB_AUD!r}")
         subs = keys.get(f"{GITHUB_OIDC}:sub")
         if not subs:
             problems.append("GitHub OIDC trust without a sub condition: any GitHub repo could assume it")
@@ -551,7 +575,9 @@ def trust_problems(trust: dict, external_id_required: bool = False, oidc_sub: re
                 m = re.match(r"^repo:([^/:]+)/([^:]+):", str(v))
                 if not m or "*" in m.group(1) or "*" in m.group(2):
                     problems.append(f"sub condition {v!r} ({op}) is not pinned to one repository")
-                elif oidc_sub is not None and (op != "StringEquals" or not oidc_sub.match(str(v))):
+                elif oidc_sub is not None and not (
+                        (op == "StringEquals" and oidc_sub.match(str(v)))
+                        or (op == "StringLike" and oidc_sub_like is not None and oidc_sub_like.match(str(v)))):
                     problems.append(f"sub condition {v!r} ({op}) is not the template's exact form, {oidc_sub_form}")
                 elif expect_sub is not None and str(v) != expect_sub:
                     problems.append(f"sub condition {v!r} is not the expected {expect_sub!r}")
@@ -622,7 +648,7 @@ def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
     role = iam.get_role(RoleName=role_name)["Role"]
     report.trust_problems = trust_problems(_doc(role.get("AssumeRolePolicyDocument") or {}),
                                            profile.external_id_required, profile.oidc_sub, profile.oidc_sub_form,
-                                           expect_sub, profile.other_oidc)
+                                           expect_sub, profile.other_oidc, profile.oidc_sub_like)
     return report
 
 

@@ -297,3 +297,51 @@ def test_write_list_is_disjoint_from_read_scope():
 def test_required_reads_match_what_core_calls():
     core = pytest.importorskip("dawnfix_core.sources.aws")
     assert sorted(a.split(":", 1)[1] for a in vr.REQUIRED_READ_ACTIONS) == sorted(core.READ_ONLY_OPERATIONS)
+
+
+# M1 (security review 29 Nov 2026): the main dawnfix role's trust is held to the template's
+# exact form, like Parity and Receipt. Each of these passed before 0.7.0.
+_WILDCARD_STATEMENT = {
+    "Effect": "Allow", "Action": "sts:AssumeRoleWithWebIdentity",
+    "Principal": {"Federated": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"},
+    "Condition": {"StringLike": {"token.actions.githubusercontent.com:sub": "repo:example-org/example-app:*",
+                                 "token.actions.githubusercontent.com:aud": "*"}},
+}
+
+
+@pytest.mark.parametrize("trust,why", [
+    ({"Statement": [_WILDCARD_STATEMENT]}, "not the template's exact form"),
+    ({"Statement": [_WILDCARD_STATEMENT]}, "aud is not exactly"),
+    ({"Statement": [GOOD_TRUST["Statement"][0],
+                    {"Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": "arn:aws:iam::999999999999:root"}}]},
+     "principal other than"),
+    ({"Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"Service": "ec2.amazonaws.com"}}]},
+     "principal other than"),
+    ({"Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"Service": "ec2.amazonaws.com"}}]},
+     "does not trust GitHub, GitLab or Bitbucket OIDC"),
+])
+def test_dawnfix_role_trust_is_strict(trust, why):
+    f = FakeIam(trust=trust)
+    report = vr.verify(f.client, ROLE)
+    f.done()
+    assert any(why in p for p in report.trust_problems), report.trust_problems
+    assert not report.ok
+
+
+def test_dawnfix_role_accepts_the_workflow_bound_subject():
+    trust = json.loads(json.dumps(GOOD_TRUST))
+    cond = trust["Statement"][0]["Condition"]
+    cond["StringEquals"].pop("token.actions.githubusercontent.com:sub")
+    cond["StringLike"] = {"token.actions.githubusercontent.com:sub":
+                          "repo:example-org/example-app:ref:refs/heads/main:job_workflow_ref:"
+                          "dawnfix/dawnfix/.github/workflows/dawnfix.yml@*"}
+    assert vr.trust_problems(trust, **_profile_trust_args()) == []
+    # The bound form with another workflow, or a wildcard elsewhere, is refused.
+    cond["StringLike"]["token.actions.githubusercontent.com:sub"] = \
+        "repo:example-org/example-app:ref:refs/heads/main:job_workflow_ref:*"
+    assert vr.trust_problems(trust, **_profile_trust_args())
+
+
+def _profile_trust_args():
+    p = vr.DEFAULT_PROFILE
+    return dict(oidc_sub=p.oidc_sub, oidc_sub_form=p.oidc_sub_form, other_oidc=p.other_oidc, oidc_sub_like=p.oidc_sub_like)

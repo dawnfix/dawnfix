@@ -1,6 +1,7 @@
 """dawnfix tick | validate | config."""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -18,9 +19,27 @@ def _write_json(path: str, doc: dict) -> None:
 
 def cmd_tick(args, sources=None) -> int:
     config = cfg.load(args.config)
+    key = None
+    if getattr(args, "sign_key_env", None):
+        key = os.environ.get(args.sign_key_env) or None
+        if key is None:
+            print(f"dawnfix: {args.sign_key_env} is not set: the state cache is not signed (see the docs: state)",
+                  file=sys.stderr)
+    if key:
+        for path in [args.state] + ([args.budget] if getattr(args, "budget", None) else []):
+            try:
+                st.verify(path, key)
+            except st.StateError as e:
+                print(f"dawnfix: {e}", file=sys.stderr)
+                return tk.EXIT_USAGE
     state = st.load(args.state)
+    if getattr(args, "budget", None):
+        # The agent-run counter, also kept outside the state: the workflow saves this file after
+        # every tick, while the state of a tick with something new is saved only once the
+        # agent's job succeeded, so failed agent runs count too.
+        st.merge_budget(state, st.load_budget(args.budget))
     result = tk.run(config, state, window_minutes=args.window_minutes, sources=sources,
-                    baseline_only=args.baseline)
+                    baseline_only=args.baseline, agent=not getattr(args, "no_agent", False))
     s = result.findings["summary"]
     failed = [r["id"] + "=" + r["error_code"] for r in result.findings["sources"] if not r["ok"]]
     line = (f"dawnfix: {s['events']} events, {s['fingerprints']} fingerprints, "
@@ -37,6 +56,16 @@ def cmd_tick(args, sources=None) -> int:
         _write_json(args.ingest_out, result.ingest)
     if result.exit_code != tk.EXIT_ERROR:
         st.save(args.state, result.state)
+        if getattr(args, "budget", None):
+            st.save_budget(args.budget, result.state)
+        if key:
+            st.sign(args.state, key)
+            if getattr(args, "budget", None):
+                st.sign(args.budget, key)
+    if s.get("deferred"):
+        line += f"; {s['deferred']} finding(s) left for a later tick (limits.issues_per_tick)"
+    if s.get("agent_capped"):
+        line += "; limits.agent_runs_per_day reached: no agent run until tomorrow (UTC)"
     print(line, file=sys.stderr)
     return result.exit_code
 
@@ -74,6 +103,10 @@ def parser() -> argparse.ArgumentParser:
     t.add_argument("--out", default="findings.json")
     t.add_argument("--ingest-out", help="also write the ingest payload here")
     t.add_argument("--window-minutes", type=int, default=60)
+    t.add_argument("--budget", help="agent-run counter file (JSON), read and written next to the state")
+    t.add_argument("--no-agent", action="store_true", help="hand nothing to an agent (recorded and reported only)")
+    t.add_argument("--sign-key-env", metavar="NAME",
+                   help="sign the state and budget files with the HMAC key in this variable, and refuse ones it did not sign")
     t.add_argument("--dry-run", action="store_true", help="print the ingest payload; write nothing")
     t.add_argument("--baseline", action="store_true",
                    help="record everything seen as known (first run on a noisy prod); exit 0")

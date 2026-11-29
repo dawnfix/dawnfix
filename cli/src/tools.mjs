@@ -105,6 +105,8 @@ export function bitbucketHas(text, tool) {
 /* ---------- GitHub ---------- */
 
 /** The caller of a tool's reusable workflow, pinned like Dawnfix's (ref + its tag as a comment). */
+const PUBLIC_SUMMARY = '      summary-names: "false" # public repo: job summaries are public, so no key or secret names';
+
 export function renderGithubToolCaller(tool, a, repo, { ref, comment }) {
   const uses = `    uses: dawnfix/dawnfix/.github/workflows/${tool}.yml@${ref}${comment}`;
   const ent = '      DAWNFIX_ENTERPRISE_KEY: ${{ secrets.DAWNFIX_ENTERPRISE_KEY }} # optional';
@@ -117,11 +119,13 @@ export function renderGithubToolCaller(tool, a, repo, { ref, comment }) {
       `      left: ${a.parityLeft}`, `      right: ${a.parityRight}`,
       '      left-role-arn: ${{ vars.PARITY_LEFT_ROLE_ARN }}',
       '      right-role-arn: ${{ vars.PARITY_RIGHT_ROLE_ARN }} # unset: the left role reads both',
+      ...(a.publicRepo ? [PUBLIC_SUMMARY] : []),
       '    secrets:', ent, ''].join('\n');
   }
   if (tool === 'flare') {
     return [head, 'name: Dawnfix Flare', 'on:', '  schedule: [{ cron: "17 5 * * *" }] # daily, before the 06:30 UTC digest',
-      '  workflow_dispatch:', 'permissions: { contents: read }', 'jobs:', '  flare:', uses, '    secrets:',
+      '  workflow_dispatch:', 'permissions: { contents: read }', 'jobs:', '  flare:', uses,
+      ...(a.publicRepo ? ['    with:', PUBLIC_SUMMARY] : []), '    secrets:',
       '      FLARE_CLOUDFLARE_API_TOKEN: ${{ secrets.FLARE_CLOUDFLARE_API_TOKEN }}', ent, ''].join('\n');
   }
   return [head, 'name: Dawnfix Receipt', 'on:', '  deployment_status:', '  schedule: [{ cron: "17 9 * * *" }]',

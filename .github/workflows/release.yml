@@ -2,10 +2,11 @@
 # Part of Dawnfix (https://github.com/dawnfix/dawnfix), source available under the Functional
 # Source License 1.1, ALv2 Future License: see LICENSE at the root of that repo.
 #
-# Release: on a tag vX.Y.Z, run the test suites, build the PyPI package dawnfix (wheel and
-# sdist, from pyproject.toml) and the npm package dawnfix (cli/), publish both with trusted
-# publishing (OIDC, no tokens stored anywhere), then move the major tag (v0) to this release.
-# One-time setup on npmjs.com and pypi.org: RELEASING.md.
+# Release: on a tag vX.Y.Z, run the test suites, check the PyPI package attached to the GitHub
+# release vX.Y.Z (the wheel whose hash templates/requirements/ci.txt pins, so customers' jobs
+# install it with pip install --require-hashes) against a fresh build of the same commit, pack
+# the npm package dawnfix (cli/), publish both with trusted publishing (OIDC, no tokens stored
+# anywhere), then move the major tag (v0) to this release. RELEASING.md has the steps.
 #
 # Order matters: the reusable workflows at @v0 install dawnfix==<their DAWNFIX_VERSION> from
 # PyPI and load prompts/ci/ from the tag v<DAWNFIX_VERSION>. So v0 moves only after both
@@ -19,6 +20,9 @@ name: release
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  # When the tag was created with the GitHub release (gh release create) and no push ran this:
+  # gh workflow run release.yml --ref vX.Y.Z
+  workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}
@@ -103,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: read # also reads the release's attached files
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -117,11 +121,45 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build the PyPI package (wheel and sdist)
+      # The wheel and sdist published are the ones attached to the GitHub release (built by
+      # tools/pin-release.mjs; the wheel's SHA-256 is pinned in templates/requirements/ci.txt).
+      # Before they go anywhere: the wheel's hash must be the pinned one, and a fresh build of
+      # this commit must have exactly the same files with the same content.
+      - name: The release's PyPI package, checked against a fresh build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          python -m pip install --quiet build==1.6.1
-          python -m build --outdir "$RUNNER_TEMP/pypi" .
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::run this on a tag vX.Y.Z, not $TAG"; exit 1 ;; esac
+          mkdir -p "$RUNNER_TEMP/pypi" "$RUNNER_TEMP/fresh"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/pypi" --pattern '*.whl' --pattern '*.tar.gz'
           ls -l "$RUNNER_TEMP/pypi"
+          wheel=$(ls "$RUNNER_TEMP"/pypi/dawnfix-"${TAG#v}"-*.whl)
+          want=$(sed -n 's/^    --hash=sha256:\([0-9a-f]*\)$/\1/p' templates/requirements/ci.txt | head -1)
+          got=$(sha256sum "$wheel" | cut -d' ' -f1)
+          if [ "$got" != "$want" ]; then
+            echo "::error::the release's wheel has SHA-256 $got; templates/requirements/ci.txt pins $want"; exit 1
+          fi
+          python -m pip install --quiet build==1.6.1
+          SOURCE_DATE_EPOCH=1767225600 python -m build --outdir "$RUNNER_TEMP/fresh" .
+          python3 - "$RUNNER_TEMP/pypi" "$RUNNER_TEMP/fresh" <<'PY'
+          import sys, tarfile, zipfile
+          from pathlib import Path
+          def files(p):
+              if p.suffix == ".whl":
+                  with zipfile.ZipFile(p) as z:
+                      return {n: z.read(n) for n in z.namelist()}
+              with tarfile.open(p) as t:
+                  return {m.name: t.extractfile(m).read() for m in t.getmembers() if m.isfile()}
+          a, b = Path(sys.argv[1]), Path(sys.argv[2])
+          names = sorted(x.name for x in a.iterdir())
+          if names != sorted(x.name for x in b.iterdir()):
+              sys.exit(f"the release has {names}, a fresh build {sorted(x.name for x in b.iterdir())}")
+          for n in names:
+              if files(a / n) != files(b / n):
+                  sys.exit(f"{n}: the release's file differs from a fresh build of this commit")
+              print(f"{n}: same content as a fresh build")
+          PY
 
       # prepack checks the bundle is fresh and copies the root LICENSE into the package.
       - name: Pack the npm package
