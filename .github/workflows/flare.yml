@@ -8,7 +8,7 @@
 #
 # Call it from .github/workflows/dawnfix-flare.yml in your repo (prompts/flare-ci.md):
 #
-#   name: dawnfix-flare
+#   name: Dawnfix Flare
 #   on:
 #     schedule: [{ cron: "17 5 * * *" }]   # daily, before the 06:30 UTC digest
 #     workflow_dispatch:
@@ -40,7 +40,7 @@
 #     email and the status page link back to this run, where the names are.
 #   - The Cloudflare token never leaves GitHub's runner except to api.cloudflare.com.
 
-name: dawnfix-flare
+name: Dawnfix Flare
 
 on:
   workflow_call:
@@ -88,7 +88,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job runs flare/dist/cli.js from the tag
 # v<DAWNFIX_VERSION>. CORE_REF is the fallback: another tag or commit SHA to run it from.
 env:
-  DAWNFIX_VERSION: "0.5.6"
+  DAWNFIX_VERSION: "0.5.7"
   CORE_REF: ${{ inputs.core-ref }}
 
 jobs:
