@@ -66,7 +66,7 @@ def test_config_json(write_config, capsys):
     cfg = write_config(BASE_CONFIG_WITH_TEST)
     assert main(["config", "--config", str(cfg), "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)
-    assert doc["test"] == {"command": "npm test"}
+    assert doc["test"] == {"command": "npm test", "network": [], "network_hosts": []}
     assert doc["autonomy"] == "diagnose" and doc["phi_mode"] is False
     assert set(doc["limits"]) >= {"fix_prs_per_day", "max_turns", "timeout_minutes", "max_findings"}
     assert doc["report"]["issues"] == "github"
@@ -75,7 +75,7 @@ def test_config_json(write_config, capsys):
 
 def test_config_json_without_test_command(write_config, capsys):
     assert main(["config", "--config", str(write_config()), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["test"] == {"command": None}
+    assert json.loads(capsys.readouterr().out)["test"] == {"command": None, "network": [], "network_hosts": []}
 
 
 def test_config_plain(write_config, capsys):
@@ -90,3 +90,39 @@ def test_config_error_exit_2_for_config(write_config, capsys):
 
 
 BASE_CONFIG_WITH_TEST = BASE_CONFIG + "test: { command: npm test }\n"
+
+
+# --- security review L10: the state and budget files are signed when a key is set ---
+
+def test_a_state_not_signed_with_the_key_is_refused(tmp_path, monkeypatch, capsys):
+    from dawnfix_core import state as st
+    cfg_path = tmp_path / ".dawnfix.yml"
+    cfg_path.write_text("version: 1\nsources:\n  - aws: {region: us-east-1, alarms: true}\n")
+    state, budget = tmp_path / "state.json", tmp_path / "budget.json"
+    monkeypatch.setenv("DAWNFIX_STATE_KEY", "k" * 32)
+    args = ["tick", "--config", str(cfg_path), "--state", str(state), "--budget", str(budget),
+            "--out", str(tmp_path / "f.json"), "--sign-key-env", "DAWNFIX_STATE_KEY"]
+    assert main(args, sources=[]) == 0
+    assert (tmp_path / "state.json.sig").exists() and (tmp_path / "budget.json.sig").exists()
+    assert main(args, sources=[]) == 0  # its own signature verifies
+    # Another workflow writes a state that knows every error: refused.
+    forged = st.empty()
+    forged["fingerprints"]["0" * 16] = {"first_seen": "2026-01-01T00:00:00Z", "last_seen": "2026-01-01T00:00:00Z",
+                                         "total": 1, "ticks": 1}
+    st.save(state, forged)
+    assert main(args, sources=[]) == 2
+    assert "not signed" in capsys.readouterr().err
+    (tmp_path / "state.json.sig").unlink()
+    assert main(args, sources=[]) == 2
+
+
+def test_no_agent_records_and_hands_nothing(tmp_path):
+    from dawnfix_core import state as st
+    from dawnfix_core.tick import EXIT_OK, run
+    from tests.conftest import NOW, FakeSource, log_event
+    from dawnfix_core.config import parse
+    s = st.empty()
+    c = parse({"version": 1, "sources": [{"aws": {"region": "us-east-1", "alarms": True}}]})
+    r = run(c, s, now=NOW, sources=[FakeSource([log_event()])], agent=False)
+    assert r.exit_code == EXIT_OK and r.findings["findings"] == [] and len(s["fingerprints"]) == 1
+    assert len(r.ingest["findings"]) == 1 and "agent_runs" not in s

@@ -21,8 +21,13 @@ export const SECRETS = [
   ['DAWNFIX_ENTERPRISE_KEY', 'dawnfix-report', 'optional, Enterprise only'],
 ];
 
-export function includeSnippet() {
-  return ['include:', `  - remote: ${TEMPLATE_URL}`, `    integrity: ${INTEGRITY}`, ''].join('\n');
+export function includeSnippet(a = {}) {
+  const inputs = [];
+  if (a.installCommand) inputs.push(`install_command: ${JSON.stringify(a.installCommand)}`);
+  if (a.autonomy && a.autonomyInput) inputs.push(`autonomy: ${JSON.stringify(a.autonomy)}`);
+  const lines = ['include:', `  - remote: ${TEMPLATE_URL}`, `    integrity: ${INTEGRITY}`];
+  lines.push(inputs.length ? `    inputs: { ${inputs.join(', ')} }` : '    # inputs: { install_command: "npm ci" }   # optional: install_command, pass_env, autonomy');
+  return [...lines, ''].join('\n');
 }
 
 /** True when a .gitlab-ci.yml already includes the Dawnfix template or defines its jobs. */
@@ -44,8 +49,11 @@ export function renderGitlabCi(a) {
     '# CI/CD variables (Settings > CI/CD > Variables; `npx dawnfix init` prints the glab lines):',
     ...SECRETS.map(([name, env, what]) => `#   ${name.padEnd(23)} masked, protected, environment ${env}:\n#   ${''.padEnd(23)} ${what}`),
     `# Not secret:${cloudVars.slice(1)}`,
-    '# Optional: DAWNFIX_AUTONOMY, DAWNFIX_AI_MODEL, DAWNFIX_INSTALL_COMMAND',
-    includeSnippet(),
+    '# Optional variable: DAWNFIX_AI_MODEL. What changes the code that runs (install_command,',
+    '# pass_env, autonomy) is an input of the include below, never a variable: whoever may run a',
+    '# pipeline with variables cannot change it. Set "Minimum role to use pipeline variables" to',
+    '# "No one allowed" (Settings > CI/CD > Variables).',
+    includeSnippet(a),
   ].join('\n');
 }
 

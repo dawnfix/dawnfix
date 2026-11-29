@@ -2,15 +2,19 @@
 # Dawnfix: let one GitHub repository read Cloud Logging in one GCP project through
 # Workload Identity Federation. No service account, no keys.
 #
-#   infra/gcp/setup-wif.sh [--dry-run] [--branch main] [--with-monitoring] \
-#       PROJECT_ID GITHUB_REPO [POOL] [PROVIDER]
+#   infra/gcp/setup-wif.sh [--dry-run] [--branch main] [--repo-id N --owner-id N] \
+#       [--with-monitoring] PROJECT_ID GITHUB_REPO [POOL] [PROVIDER]
 #
 #   PROJECT_ID     GCP project whose logs Dawnfix reads
 #   GITHUB_REPO    org/repo allowed to authenticate
 #   POOL           workload identity pool id (default: dawnfix)
 #   PROVIDER       OIDC provider id in that pool (default: github)
 #   --dry-run      print the gcloud commands, run nothing
-#   --branch B     also require the token to come from refs/heads/B (recommended: the default branch)
+#   --branch B     the branch whose runs may authenticate (default: the repo's default branch
+#                  from gh, else main); tokens from any other ref are refused
+#   --repo-id N, --owner-id N  the repository's and owner's immutable numeric ids (default:
+#                  looked up with gh api repos/ORG/REPO); the trust is keyed on these, not on
+#                  the name, so a renamed or re-registered repo name cannot authenticate
 #   --with-monitoring  also grant roles/monitoring.viewer
 #
 # Grants roles/logging.viewer only. Never roles/logging.privateLogViewer (data access audit
@@ -22,6 +26,8 @@ usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 DRY_RUN=0
 BRANCH=""
+REPO_ID=""
+OWNER_ID=""
 MONITORING=0
 ARGS=()
 while [ $# -gt 0 ]; do
@@ -29,6 +35,10 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY_RUN=1 ;;
     --branch) shift; BRANCH="${1:-}"; [ -n "$BRANCH" ] || usage ;;
     --branch=*) BRANCH="${1#--branch=}" ;;
+    --repo-id) shift; REPO_ID="${1:-}"; [ -n "$REPO_ID" ] || usage ;;
+    --repo-id=*) REPO_ID="${1#--repo-id=}" ;;
+    --owner-id) shift; OWNER_ID="${1:-}"; [ -n "$OWNER_ID" ] || usage ;;
+    --owner-id=*) OWNER_ID="${1#--owner-id=}" ;;
     --with-monitoring) MONITORING=1 ;;
     -h|--help) usage ;;
     -*) echo "unknown option: $1" >&2; usage ;;
@@ -47,16 +57,44 @@ PROVIDER="${ARGS[3]:-github}"
 [[ "$GITHUB_REPO" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$ ]] || { echo "GITHUB_REPO must be org/repo: $GITHUB_REPO" >&2; exit 2; }
 [[ "$POOL" =~ ^[a-z0-9-]{4,32}$ ]] || { echo "bad POOL id: $POOL" >&2; exit 2; }
 [[ "$PROVIDER" =~ ^[a-z0-9-]{4,32}$ ]] || { echo "bad PROVIDER id: $PROVIDER" >&2; exit 2; }
-if [ -n "$BRANCH" ]; then
-  [[ "$BRANCH" =~ ^[A-Za-z0-9_./-]{1,255}$ ]] || { echo "bad branch: $BRANCH" >&2; exit 2; }
+# The default branch and the immutable ids, from gh when they are not given (read-only calls).
+gh_repo() {
+  command -v gh >/dev/null 2>&1 && gh api "repos/${GITHUB_REPO}" --jq "$1" 2>/dev/null
+}
+if [ -z "$BRANCH" ]; then
+  BRANCH="$(gh_repo .default_branch || true)"
+  BRANCH="${BRANCH:-main}"
+fi
+[[ "$BRANCH" =~ ^[A-Za-z0-9_./-]{1,255}$ ]] || { echo "bad branch: $BRANCH" >&2; exit 2; }
+if [ -z "$REPO_ID" ] || [ -z "$OWNER_ID" ]; then
+  IDS="$(gh_repo '"\(.id) \(.owner.id)"' || true)"
+  [ -n "$REPO_ID" ] || REPO_ID="${IDS%% *}"
+  [ -n "$OWNER_ID" ] || OWNER_ID="${IDS##* }"
+fi
+if [ -z "$REPO_ID" ] || [ -z "$OWNER_ID" ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "# dry run: the ids come from gh api repos/${GITHUB_REPO} --jq '.id, .owner.id' (or --repo-id / --owner-id)"
+    REPO_ID="${REPO_ID:-REPOSITORY_ID}"
+    OWNER_ID="${OWNER_ID:-OWNER_ID}"
+  else
+    echo "could not look up the repository ids with gh; pass --repo-id and --owner-id" \
+      "(gh api repos/${GITHUB_REPO} --jq '.id, .owner.id')" >&2
+    exit 2
+  fi
+fi
+if [ "$DRY_RUN" -eq 0 ] || [ "$REPO_ID" != REPOSITORY_ID ]; then
+  [[ "$REPO_ID" =~ ^[0-9]{1,20}$ ]] || { echo "bad --repo-id: $REPO_ID" >&2; exit 2; }
+fi
+if [ "$DRY_RUN" -eq 0 ] || [ "$OWNER_ID" != OWNER_ID ]; then
+  [[ "$OWNER_ID" =~ ^[0-9]{1,20}$ ]] || { echo "bad --owner-id: $OWNER_ID" >&2; exit 2; }
 fi
 
 ISSUER="https://token.actions.githubusercontent.com"
-MAPPING="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref"
-CONDITION="assertion.repository=='${GITHUB_REPO}'"
-if [ -n "$BRANCH" ]; then
-  CONDITION="${CONDITION} && assertion.ref=='refs/heads/${BRANCH}'"
-fi
+MAPPING="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.ref=assertion.ref"
+# Keyed on the immutable ids (a rename, or someone re-registering the name, cannot match) and
+# the one branch (no other branch, tag or pull request run of the repo).
+CONDITION="assertion.repository_id=='${REPO_ID}' && assertion.repository_owner_id=='${OWNER_ID}' && assertion.ref=='refs/heads/${BRANCH}'"
+echo "# trusting ${GITHUB_REPO} (repository_id ${REPO_ID}, repository_owner_id ${OWNER_ID}) on refs/heads/${BRANCH}"
 
 # Print a command, shell-quoted; run it unless --dry-run.
 run() {
@@ -100,7 +138,7 @@ else
     --issuer-uri="$ISSUER" --attribute-mapping="$MAPPING" --attribute-condition="$CONDITION"
 fi
 
-MEMBER="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/attribute.repository/${GITHUB_REPO}"
+MEMBER="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/attribute.repository_id/${REPO_ID}"
 ROLES=(roles/logging.viewer)
 if [ "$MONITORING" -eq 1 ]; then ROLES+=(roles/monitoring.viewer); fi
 for role in "${ROLES[@]}"; do

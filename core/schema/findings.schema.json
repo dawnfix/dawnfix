@@ -47,7 +47,10 @@
         "spike": { "$ref": "#/$defs/count" },
         "known": { "$ref": "#/$defs/count" },
         "ignored": { "$ref": "#/$defs/count" },
-        "truncated": { "$ref": "#/$defs/count" }
+        "truncated": { "$ref": "#/$defs/count" },
+        "deferred": { "$ref": "#/$defs/count", "description": "Findings not handed to the agent this tick (limits.issues_per_tick, agent_runs_per_day, max_findings); the new ones stay unknown" },
+        "agent_runs_today": { "$ref": "#/$defs/count" },
+        "agent_capped": { "type": "boolean", "description": "limits.agent_runs_per_day was reached" }
       }
     },
     "findings": {

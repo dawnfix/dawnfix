@@ -57,7 +57,7 @@ def source_window(state: dict, source_id: str, end: datetime, minutes: int) -> W
 
 
 def run(config: Config, state: dict, window_minutes: int = 60, now: datetime | None = None,
-        sources=None, baseline_only: bool = False) -> TickResult:
+        sources=None, baseline_only: bool = False, agent: bool = True) -> TickResult:
     now = (now or datetime.now(timezone.utc)).replace(second=0, microsecond=0)
     sources = build_sources(config) if sources is None else sources
     limits = config.limits
@@ -114,16 +114,44 @@ def run(config: Config, state: dict, window_minutes: int = 60, now: datetime | N
     out.sort(key=fnd.sort_key)
     cap = limits["max_findings"]
     summary["truncated"] = max(0, len(out) - cap)
-    out = out[:cap]
+    everything, out = out, out[:cap]
 
+    # The agent's share (limits.issues_per_tick, limits.agent_runs_per_day): the first findings
+    # in severity order, as long as today's agent runs are under the cap. Every new finding not
+    # handed to the agent is forgotten again, so a later tick reports it as new.
     span = Window(now - timedelta(minutes=window_minutes), now)
-    doc = fnd.findings_doc(span, config.phi_mode, source_rows, out, summary, now)
-    ingest = fnd.ingest_doc(doc)
+    ingest = fnd.ingest_doc(fnd.findings_doc(span, config.phi_mode, source_rows, out, summary, now))
+    runs = agent_runs(state, now)
+    if not agent:
+        # No agent this time (a public repo without upload-findings): reported and recorded,
+        # nothing handed on and nothing deferred.
+        handed, deferred = [], []
+    else:
+        handed = [] if runs >= limits["agent_runs_per_day"] else out[:limits["issues_per_tick"]]
+        kept = {f["fingerprint"] for f in handed}
+        deferred = [f for f in everything if f["fingerprint"] not in kept]
+    for f in deferred:
+        if f["status"] == "new":
+            state["fingerprints"].pop(f["fingerprint"], None)
+    summary["deferred"] = len(deferred)
+    summary["agent_runs_today"] = runs
+    summary["agent_capped"] = agent and bool(out) and not handed
+    doc = fnd.findings_doc(span, config.phi_mode, source_rows, handed, summary, now)
 
     if source_rows and not any(r["ok"] for r in source_rows):
         code = EXIT_ERROR
-    elif summary["new"]:
+    elif any(f["status"] == "new" for f in handed):
         code = EXIT_NEW
+        state["agent_runs"] = {"date": now.strftime("%Y-%m-%d"), "count": runs + 1}
+        summary["agent_runs_today"] = runs + 1
     else:
         code = EXIT_OK
     return TickResult(doc, ingest, state, code)
+
+
+def agent_runs(state: dict, now: datetime) -> int:
+    """Agent runs started today (UTC), from the state's counter."""
+    r = state.get("agent_runs")
+    if isinstance(r, dict) and r.get("date") == now.strftime("%Y-%m-%d") and isinstance(r.get("count"), int):
+        return max(0, r["count"])
+    return 0

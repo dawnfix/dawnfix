@@ -87,6 +87,8 @@ def deployed(template, resource, **overrides):
     t = load(template)
     params = {k: str(v.get("Default", "")) for k, v in t["Parameters"].items()}
     params.update(GitHubOrg="example-org", GitHubRepo="example-app")
+    if "LogGroupPrefix" in t["Parameters"] and "LogGroupPrefix" not in overrides:
+        params["LogGroupPrefix"] = "/ecs/example-app/*"  # required since 0.7.0 (no default)
     params.update({k: str(v) for k, v in overrides.items()})
     conditions = {}
     for name, expr in t["Conditions"].items():

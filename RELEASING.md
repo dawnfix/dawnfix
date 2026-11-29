@@ -70,15 +70,28 @@ tokens". Now push the tag (below).
 ## Every release
 
 1. Set the version everywhere (one command in the source repo this one is cut from; it
-   also regenerates the templates and the npm bundle), run the tests, commit.
-2. Tag and push:
+   also regenerates the templates and the npm bundle), run the tests.
+2. Pin the release (`node tools/pin-release.mjs` in the source repo, last, after every code
+   change): it writes the SHA-256 of `prompts/ci/*.md`, `flare/dist/cli.js` and
+   `templates/requirements/*.txt` into the workflows and templates, locks every dependency
+   with its hashes in `templates/requirements/`, and builds the wheel and sdist whose hash
+   those files pin into `dist-release/`. Commit, cut and publish the tree.
+3. Create the GitHub release with those two files; that creates the tag on the commit you
+   name (releases are immutable here, and only admins may create `v*` tags):
 
 ```sh
-git tag v0.4.0
-git push origin v0.4.0
+gh release create v0.7.0 --repo dawnfix/dawnfix --target <commit SHA> --title v0.7.0 \
+  --notes "..." dist-release/dawnfix-0.7.0-py3-none-any.whl dist-release/dawnfix-0.7.0.tar.gz
+gh workflow run release.yml --repo dawnfix/dawnfix --ref v0.7.0   # if the tag's push did not start it
 ```
 
-That is all: the release workflow tests, builds, publishes to PyPI and npm, and moves `v0`.
+The release workflow tests, checks the attached wheel against the pin and against a fresh
+build of the tag (same files, same content), publishes exactly those files to PyPI and the
+npm package to npm (each waits for a required reviewer on its environment), and moves `v0`.
 Check https://pypi.org/project/dawnfix/ and https://www.npmjs.com/package/dawnfix.
 
 A major version (`v1.0.0`) moves `v1`, not `v0`: callers on `@v0` stay on the 0.x line.
+
+Repository settings that protect this: a tag ruleset (`v*.*.*` tags cannot be moved or
+deleted; only admins create `v*` tags), immutable releases, and a required reviewer on the
+`pypi` and `npm` environments.

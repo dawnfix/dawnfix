@@ -68,3 +68,23 @@ def write_config(tmp_path):
         return p
 
     return _write
+
+
+class _AnyPin(str):
+    """Equal to every digest: the fake prompts of the engine tests are not the release's files.
+    The pin check itself is tested with real digests (test_run_agent.py)."""
+    def __eq__(self, other):
+        return isinstance(other, str)
+
+    def __ne__(self, other):
+        return not isinstance(other, str)
+
+    __hash__ = str.__hash__
+
+
+@pytest.fixture(autouse=True)
+def _fake_prompt_pins(request, monkeypatch):
+    if "real_pins" in request.keywords:
+        return
+    from dawnfix_core.run import pins
+    monkeypatch.setattr(pins, "PROMPT_SHA256", {"fix": _AnyPin("any"), "diagnose": _AnyPin("any")})

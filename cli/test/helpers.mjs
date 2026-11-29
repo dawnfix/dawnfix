@@ -21,7 +21,7 @@ export function repo(files = {}, slug = 'octo/shop-api') {
 }
 
 /** A directory with a fake `gh` that answers secret/variable lists from env and logs argv. */
-export function fakeGh({ secrets = [], vars = [], fail = false, oidcSub = null } = {}) {
+export function fakeGh({ secrets = [], vars = [], fail = false, oidcSub = null, repo = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dawnfix-gh-'));
   const gh = join(dir, 'gh');
   writeFileSync(gh, `#!/bin/sh
@@ -32,6 +32,8 @@ case "$1" in
   variable) echo '${JSON.stringify(vars.map((name) => ({ name })))}' ;;
   api) case "$2" in
     */actions/oidc/customization/sub) ${oidcSub ? `echo '${JSON.stringify(oidcSub)}'` : 'echo "HTTP 404" >&2; exit 1'} ;;
+    repos/*/*/*) echo "HTTP 404" >&2; exit 1 ;;
+    repos/*/*) ${repo ? `echo '${JSON.stringify(repo)}'` : 'echo "HTTP 404" >&2; exit 1'} ;;
     *) echo "HTTP 404" >&2; exit 1 ;;
   esac ;;
 esac

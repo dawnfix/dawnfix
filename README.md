@@ -70,8 +70,22 @@ deprecated fallback for this release, with one notice in the run log.
 Later, switch `autonomy` to `plan` or `draft-pr` through a PR (and give `install-command`; the
 fix job sets up the Node.js of `.nvmrc`, `.node-version` or `package.json` `engines.node`, or the
 `node-version` input, before it).
-For draft PRs that trigger your CI, set a GitHub App (`pr-app-id`,
-`DAWNFIX_PR_APP_PRIVATE_KEY`) or a fine-grained token (`DAWNFIX_PR_TOKEN`) as the PR author.
+Fix PRs are pushed with `[skip ci]`: your CI does not run the agent's code with your repo's
+secrets until a person has read it and pushes a commit to the branch. To let CI run on them at
+once, set `fix_pr_runs_ci: true` in `.dawnfix.yml` and a GitHub App (`pr-app-id`,
+`DAWNFIX_PR_APP_PRIVATE_KEY`) or a fine-grained token (`DAWNFIX_PR_TOKEN`) as the PR author
+(PRs opened with `GITHUB_TOKEN` start no workflows). Then treat CI on `dawnfix/*` branches like
+CI on fork PRs: no secrets, a read-only token, no cloud role that trusts `pull_request`.
+
+Public repositories: artifacts, issues, pull requests and job summaries there are public. On a
+public repo the workflow uploads no findings artifact and runs no agent unless
+`upload-findings: true`, and Parity and Flare write counts, not names, to the job summary unless
+`summary-names: true`. `npx dawnfix init` and `doctor` warn about it. A private repo is safer.
+
+Recommended: a `DAWNFIX_STATE_KEY` secret (`openssl rand -hex 32 | gh secret set
+DAWNFIX_STATE_KEY`), passed to the workflow. It signs the state cache, so no other workflow on
+your default branch can forge it to hide errors. Set it once, then delete the old caches
+(`gh cache delete --all`).
 
 ### The workflows
 
@@ -91,10 +105,14 @@ caller's before the run starts, even the jobs `autonomy: diagnose` skips, so kee
 `# vX.Y.Z` comment (the tag itself when it cannot read the SHA), because that workflow gets
 `id-token` and your AI key. Pin the Parity, Flare and Receipt callers the same way (the
 prompts do): `git ls-remote https://github.com/dawnfix/dawnfix refs/tags/vX.Y.Z` prints the
-SHA. `@v0` follows every 0.x release, a moving tag: use it only on purpose (`init --ref v0`). Each release installs the
-same version of the PyPI package `dawnfix` and loads the agent's instructions from
-`prompts/ci/` at its own tag. Fallback, without PyPI: the `core-ref` input (a tag or commit
-SHA of this repo) installs from git at that ref and loads the instructions from it.
+SHA. `@v0` follows every 0.x release, a moving tag: use it only on purpose (`init --ref v0`).
+Each release fetches what it runs from this repo at the release's exact commit, and checks
+each file against the SHA-256 pinned in the workflow at release time: the agent's
+instructions (`prompts/ci/`), Flare's `flare/dist/cli.js`, and
+`templates/requirements/ci.txt`, from which `dawnfix` and every dependency are installed with
+`pip install --require-hashes`. A moved tag or another commit fails the run; nothing else is
+installed into a job that holds your credentials. `core-ref` (optional) is the release's full
+commit SHA, for when the job cannot find it itself.
 
 The templates are the same jobs and steps, reading repository variables
 (`DAWNFIX_AWS_ROLE_ARN`, `DAWNFIX_INSTALL_COMMAND`, ...) instead of inputs, for those who
@@ -134,6 +152,14 @@ Hardening:
   merge request's pipeline runs when a person runs it or pushes to the branch, or when your
   config has merge request pipelines. Dawnfix never changes CI config, including files your
   `.gitlab-ci.yml` includes with `include: local`.
+- What changes the code that runs (`install_command`, `pass_env`, `autonomy`) is an input of
+  the include (`inputs: { install_command: "npm ci" }`), never a CI/CD or pipeline variable:
+  whoever may run a pipeline with variables cannot change it. Still set Settings > CI/CD >
+  Variables > "Minimum role to use pipeline variables" to "No one allowed" (or Owner), since a
+  pipeline variable can still set `DAWNFIX_RUN`, the role ARN or the model.
+- Public projects: turn off "Public pipelines" (Settings > CI/CD > General pipelines). The
+  artifacts are limited to members with Developer access, but issues and merge requests are
+  public.
 
 1. **Init.** `npx dawnfix init --host gitlab` writes `.dawnfix.yml` and shows the include for
    your `.gitlab-ci.yml`. It never asks for a secret.
@@ -311,7 +337,9 @@ bills go to you, not to us:
 
 - **Claude tokens**, on your own AI API key (`DAWNFIX_AI_API_KEY`). Only the diagnose or fix job uses
   them, and only on a run that found a new error. A quiet hour spends no tokens.
-  `limits.fix_prs_per_day` and the agent's `max_turns` cap a busy day.
+  `limits.agent_runs_per_day` (default 6), `limits.issues_per_tick` (default 5),
+  `limits.fix_prs_per_day` and the agent's `max_turns` cap a busy day, even when someone
+  makes your app log new errors on purpose.
 - **GitHub Actions minutes.** The read job runs every hour, about a minute each, so about
   720 minutes a month on the default schedule, plus the agent jobs when they run. Free on
   public repos; on private repos they count against your plan's included minutes.

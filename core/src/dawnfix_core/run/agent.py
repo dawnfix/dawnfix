@@ -36,7 +36,9 @@ from .web import Http
 
 # The Claude Code CLI, pinned. Bumped by hand after a release has been out for two weeks.
 CLAUDE_CODE_VERSION = "2.1.319"
-CLAUDE_CODE = ["npx", "--yes", f"@anthropic-ai/claude-code@{CLAUDE_CODE_VERSION}"]
+# Installed with `npm ci` from claude_code/package-lock.json (shipped in this package), so npm
+# checks the integrity hash of the CLI and of every platform package before anything runs.
+CLAUDE_CODE_LOCK = Path(__file__).with_name("claude_code")
 PROMPTS_URL = "https://raw.githubusercontent.com/dawnfix/dawnfix/{ref}/prompts/ci/{name}.md"
 RUN_DIR = ".dawnfix-run"
 
@@ -89,14 +91,9 @@ SANDBOX = {
     "autoAllowBashIfSandboxed": False,
     "network": {
         "strictAllowlist": True,
-        "allowedDomains": [
-            "registry.npmjs.org", "registry.yarnpkg.com",
-            "pypi.org", "files.pythonhosted.org",
-            "proxy.golang.org", "sum.golang.org",
-            "rubygems.org", "index.rubygems.org",
-            "crates.io", "index.crates.io", "static.crates.io",
-            "repo.maven.apache.org", "repo1.maven.org",
-        ],
+        # None by default: the project's dependencies are installed before the agent starts.
+        # .dawnfix.yml test.network opts in to the registries a test command needs.
+        "allowedDomains": [],
     },
 }
 # The agent's process environment: these names only, plus the key, and --pass-env names.
@@ -108,24 +105,46 @@ class AgentError(Exception):
     pass
 
 
-def tools(mode: str, test_cmd: str | None) -> tuple[str, str, dict]:
-    """--allowedTools, --disallowedTools and the --settings document for a mode."""
+def tools(mode: str, test_cmd: str | None, hosts=()) -> tuple[str, str, dict]:
+    """--allowedTools, --disallowedTools and the --settings document for a mode. hosts: the
+    registries of .dawnfix.yml's test.network (Config.sandbox_hosts()), the sandbox's only network."""
     if mode == "fix":
         allowed = list(FIX_ALLOWED) + ([f"Bash({test_cmd}:*)"] if test_cmd else [])
-        return ",".join(allowed), ",".join(FIX_DISALLOWED), {"permissions": {"deny": FIX_DENY}, "sandbox": SANDBOX}
+        sandbox = json.loads(json.dumps(SANDBOX))
+        sandbox["network"]["allowedDomains"] = list(hosts)
+        return ",".join(allowed), ",".join(FIX_DISALLOWED), {"permissions": {"deny": FIX_DENY}, "sandbox": sandbox}
     return ",".join(DIAGNOSE_ALLOWED), ",".join(DIAGNOSE_DISALLOWED), {"permissions": {"deny": DIAGNOSE_DENY}}
 
 
+COMMIT_URL = "https://api.github.com/repos/dawnfix/dawnfix/commits/{ref}"
+
+
 def prompt_ref(env) -> str:
+    """A release tag vX.Y.Z or a full commit SHA: nothing else (a branch, refs/pull/N/head or a
+    short SHA could name a commit of any fork in the repo's network)."""
     ref = env.get("DAWNFIX_CORE_REF") or f"v{__version__}"
-    if ref in ("v", "") or not re.match(r"^[A-Za-z0-9._/-]+$", ref):
-        raise AgentError(f"DAWNFIX_CORE_REF must be a tag or commit SHA of github.com/dawnfix/dawnfix, not '{ref}'")
+    if not re.match(r"^(v\d+\.\d+\.\d+|[0-9a-f]{40})$", ref):
+        raise AgentError(f"DAWNFIX_CORE_REF must be a release tag (vX.Y.Z) or a full commit SHA of "
+                         f"github.com/dawnfix/dawnfix, not '{ref}'")
     return ref
 
 
+def release_commit(ref: str, http: Http) -> str:
+    """The commit a release tag points at (GitHub's API), so the file is fetched by commit; the
+    tag itself when the API does not answer. The content is checked against pins either way."""
+    if re.match(r"^[0-9a-f]{40}$", ref):
+        return ref
+    r = http.request("GET", COMMIT_URL.format(ref=ref), headers={"Accept": "application/vnd.github.sha"})
+    sha = (r.text or "").strip() if r.status == 200 and isinstance(r.text, str) else ""
+    return sha if re.match(r"^[0-9a-f]{40}$", sha) else ref
+
+
 def load_instructions(name: str, ref: str, http: Http) -> str:
-    """prompts/ci/<name>.md at the release ref, as the workflow loads it; its SHA-256 logged."""
-    url = PROMPTS_URL.format(ref=ref, name=name)
+    """prompts/ci/<name>.md at the release's commit, as the workflow loads it. Its SHA-256 must
+    be the one pinned in this package at release time (pins.py): a moved tag fails here."""
+    from .pins import PROMPT_SHA256
+    commit = release_commit(ref, http)
+    url = PROMPTS_URL.format(ref=commit, name=name)
     r = http.request("GET", url)
     if r.status == 404:
         raise AgentError(f"github.com/dawnfix/dawnfix has no prompts/ci/{name}.md at '{ref}': that ref does not "
@@ -135,7 +154,12 @@ def load_instructions(name: str, ref: str, http: Http) -> str:
     text = r.text
     if text.split("\n", 1)[0].strip() != f"<!-- dawnfix:ci-prompt {name} -->":
         raise AgentError(f"{url} is not the Dawnfix {name} prompt")
-    say(f"instructions: prompts/ci/{name}.md at {ref}, sha256 {hashlib.sha256(text.encode()).hexdigest()}")
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    want = PROMPT_SHA256.get(name)
+    if digest != want:
+        raise AgentError(f"{url} has SHA-256 {digest}, not the {want} pinned in dawnfix {__version__}; the agent "
+                         "does not run with instructions other than its release's")
+    say(f"instructions: prompts/ci/{name}.md at {commit}, sha256 {digest}")
     return text
 
 
@@ -161,6 +185,24 @@ def build_prompt(mode: str, instructions: str, autonomy: str, budget: int, test_
         "entry. The workflow files the issues.\n")
 
 
+def install_claude_code(parent: Path, env) -> list[str]:
+    """The pinned Claude Code CLI, installed with `npm ci` from the lockfile shipped in this
+    package (every package's integrity hash checked), outside the agent's workspace."""
+    dest = parent / "claude-code"
+    dest.mkdir()
+    for f in ("package.json", "package-lock.json"):
+        shutil.copyfile(CLAUDE_CODE_LOCK / f, dest / f)
+    npm_env = {k: env[k] for k in ("PATH", "HOME", "TMPDIR", "LANG") if env.get(k)}
+    r = subprocess.run(["npm", "ci", "--no-audit", "--no-fund", "--loglevel=error"], cwd=dest, env=npm_env,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    binary = dest / "node_modules" / ".bin" / "claude"
+    if r.returncode != 0 or not binary.exists():
+        raise AgentError(f"could not install Claude Code {CLAUDE_CODE_VERSION} from its lockfile (npm ci exited "
+                         f"{r.returncode}): {r.stdout[-400:]}")
+    say(f"Claude Code {CLAUDE_CODE_VERSION}: installed with npm ci from the pinned lockfile")
+    return [str(binary)]
+
+
 def child_env(env, key: str, autonomy: str, pass_env=()) -> dict:
     from .stages import SECRET_NAMES
     child = {k: env[k] for k in CHILD_ENV if env.get(k)}
@@ -173,6 +215,8 @@ def child_env(env, key: str, autonomy: str, pass_env=()) -> dict:
         "ANTHROPIC_API_KEY": key,  # Claude Code reads the DAWNFIX_AI_API_KEY value under this name
         "DAWNFIX_AUTONOMY": autonomy,
         "DISABLE_AUTOUPDATER": "1",
+        # Claude Code strips its credentials from the environment of the commands it runs.
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     })
     return child
@@ -767,15 +811,18 @@ def run_agent(*, mode: str, workdir: Path, findings: Path, out_dir: Path, config
             raise AgentError("could not read the checkout's commit")
     snap_parent = Path(tempfile.mkdtemp(prefix="dawnfix-snap-", dir=snapshot_dir))
     try:
+        if claude_cmd is None:
+            claude_cmd = install_claude_code(snap_parent, env)
         return _run(mode, workdir, findings, out_dir, env, http, claude_cmd, pass_env, ai, autonomy, test_cmd,
-                    max_turns, timeout, budget, base_sha, snap_parent, contain, isolation)
+                    max_turns, timeout, budget, base_sha, snap_parent, contain, isolation,
+                    hosts=conf.sandbox_hosts() if mode == "fix" else ())
     finally:
         _writable(snap_parent)
         shutil.rmtree(snap_parent, ignore_errors=True)
 
 
 def _run(mode, workdir, findings, out_dir, env, http, claude_cmd, pass_env, ai, autonomy, test_cmd, max_turns,
-         timeout, budget, base_sha, snap_parent, contain, isolation="namespace") -> int:
+         timeout, budget, base_sha, snap_parent, contain, isolation="namespace", hosts=()) -> int:
     snap = snap_parent / "git"
     job = isolation == "job"
     if mode == "fix" and job:
@@ -801,7 +848,9 @@ def _run(mode, workdir, findings, out_dir, env, http, claude_cmd, pass_env, ai, 
             f.write(f"{RUN_DIR}/\n")
 
     instructions = load_instructions(mode, prompt_ref(env), http)
-    allowed, disallowed, settings = tools(mode, test_cmd)
+    allowed, disallowed, settings = tools(mode, test_cmd, hosts)
+    if mode == "fix":
+        say(f"sandbox network: {', '.join(hosts) if hosts else 'none'} (.dawnfix.yml test.network)")
     home = env.get("HOME", os.path.expanduser("~"))
     dropped = _covering_workdir(settings["permissions"]["deny"], workdir, home)
     if dropped:
@@ -810,7 +859,7 @@ def _run(mode, workdir, findings, out_dir, env, http, claude_cmd, pass_env, ai, 
     settings_file = snap_parent / "settings.json"
     settings_file.write_text(json.dumps(settings, indent=2))
     prompt = build_prompt(mode, instructions, autonomy, budget, test_cmd)
-    cmd = list(claude_cmd or CLAUDE_CODE) + [
+    cmd = list(claude_cmd) + [
         "-p", "--model", ai["model"], "--max-turns", str(max_turns),
         "--allowedTools", allowed, "--disallowedTools", disallowed,
         # User settings only (none on a CI runner): the repo's .claude/settings.json cannot widen

@@ -78,7 +78,7 @@ def fixture_sources(env, config: Path):
 
 
 def run_read(*, config: Path, state: Path, out_dir: Path, baseline=False, dry_run=False, autonomy="",
-             sources=None, env=None, fixture=False) -> int:
+             sources=None, env=None, fixture=False, budget: Path | None = None) -> int:
     conf = cfg.load(str(config))
     out_dir.mkdir(parents=True, exist_ok=True)
     resolved = conf.resolved()
@@ -92,6 +92,10 @@ def run_read(*, config: Path, state: Path, out_dir: Path, baseline=False, dry_ru
         baseline = True
     args = ["tick", "--config", str(config), "--state", str(state), "--out", str(out_dir / "findings.json"),
             "--ingest-out", str(out_dir / "ingest.json")]
+    if budget is not None:
+        # The agent-run counter (limits.agent_runs_per_day): the CI saves this file after every
+        # read job, while the state of a run with something new is saved only after publish.
+        args += ["--budget", str(budget)]
     if baseline:
         args.append("--baseline")
     if dry_run:

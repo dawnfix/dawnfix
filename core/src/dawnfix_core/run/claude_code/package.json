@@ -1,0 +1,9 @@
+{
+  "name": "dawnfix-claude-code",
+  "private": true,
+  "license": "FSL-1.1-ALv2",
+  "description": "The Claude Code CLI the engine runs, pinned with its lockfile (npm ci checks every integrity hash)",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.319"
+  }
+}

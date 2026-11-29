@@ -131,3 +131,71 @@ def test_max_findings_cap():
 def test_baseline_records_without_findings():
     r = run(config(), st.empty(), now=NOW, sources=[FakeSource([log_event()])], baseline_only=True)
     assert r.exit_code == EXIT_OK and r.findings["findings"] == [] and len(r.state["fingerprints"]) == 1
+
+
+# --- limits.issues_per_tick and limits.agent_runs_per_day (security review M4) ---
+
+def _many(n):
+    return [log_event(message=f"ValueError: invalid parameter {chr(97 + i)}{chr(97 + i)}x", route=f"/r{chr(97 + i)}")
+            for i in range(n)]
+
+
+def test_issues_per_tick_hands_the_agent_at_most_n_and_forgets_the_rest():
+    s = st.empty()
+    r = run(config(limits={"issues_per_tick": 3}), s, now=NOW, sources=[FakeSource(_many(8))])
+    validate(r.findings, "findings.schema.json")
+    assert r.exit_code == EXIT_NEW
+    assert len(r.findings["findings"]) == 3
+    assert r.findings["summary"]["deferred"] == 5
+    # The hosted counts still see all eight; the five not handed on stay unknown.
+    assert len(r.ingest["findings"]) == 8
+    handed = {f["fingerprint"] for f in r.findings["findings"]}
+    assert set(s["fingerprints"]) == handed
+    # The next tick reports the deferred ones as new again.
+    r2 = run(config(limits={"issues_per_tick": 3}), s, now=NOW + timedelta(hours=1), sources=[FakeSource(_many(8))])
+    assert len(r2.findings["findings"]) == 3
+    assert not handed & {f["fingerprint"] for f in r2.findings["findings"]}
+
+
+def test_agent_runs_per_day_stops_the_agent_until_the_next_utc_day():
+    s = st.empty()
+    c = config(limits={"agent_runs_per_day": 2, "issues_per_tick": 1})
+    codes = []
+    for h in range(4):
+        r = run(c, s, now=NOW + timedelta(minutes=5 * h), sources=[FakeSource(_many(6))])
+        codes.append(r.exit_code)
+    assert codes == [EXIT_NEW, EXIT_NEW, EXIT_OK, EXIT_OK]
+    assert r.findings["findings"] == [] and r.findings["summary"]["agent_capped"] is True
+    assert s["agent_runs"]["count"] == 2
+    # Capped findings were not recorded as known.
+    assert len(s["fingerprints"]) == 2
+    nxt = (NOW + timedelta(days=1)).replace(hour=0, minute=30)
+    assert run(c, s, now=nxt, sources=[FakeSource(_many(6))]).exit_code == EXIT_NEW
+
+
+def test_the_defaults_are_six_runs_and_five_issues():
+    c = config()
+    assert c.limits["agent_runs_per_day"] == 6 and c.limits["issues_per_tick"] == 5
+
+
+def test_a_baseline_counts_no_agent_run():
+    s = st.empty()
+    run(config(), s, now=NOW, sources=[FakeSource(_many(3))], baseline_only=True)
+    assert "agent_runs" not in s
+
+
+def test_budget_file_keeps_failed_runs_counted(tmp_path):
+    # The workflow keeps the counter in its own file, saved after every tick: a state
+    # restored from before a failed agent run must not reset the count.
+    b = tmp_path / "budget.json"
+    s = st.empty()
+    s["agent_runs"] = {"date": NOW.strftime("%Y-%m-%d"), "count": 1}
+    st.save_budget(b, s)
+    fresh = st.empty()
+    st.merge_budget(fresh, st.load_budget(b))
+    assert fresh["agent_runs"]["count"] == 1
+    older = {"version": 1, "windows": {}, "fingerprints": {}, "agent_runs": {"date": "2000-01-01", "count": 9}}
+    st.merge_budget(older, st.load_budget(b))
+    assert older["agent_runs"] == {"date": NOW.strftime("%Y-%m-%d"), "count": 1}
+    (tmp_path / "bad.json").write_text("nope")
+    assert st.load_budget(tmp_path / "bad.json") is None

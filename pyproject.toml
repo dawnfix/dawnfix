@@ -2,12 +2,12 @@
 # from this repo's root (`python -m build`). Each tool keeps its own pyproject.toml for
 # development (`cd <tool> && make install test`); this file only gathers their sources.
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "dawnfix"
-version = "0.6.1"
+version = "0.7.0"
 description = "Dawnfix, the AI SRE that runs in your own GitHub Actions: the read-only production log check (dawnfix) and the free tools logbill, parity, sweeper, leastpriv, receipt and fleet. Your logs stay in your accounts."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -49,3 +49,4 @@ where = ["core/src", "logbill/src", "parity/src", "sweeper/src", "leastpriv/src"
 [tool.setuptools.package-data]
 logbill = ["prices.json", "doc_style.css"]
 dawnfix_sweeper = ["prices.json"]
+"dawnfix_core.run" = ["claude_code/package.json", "claude_code/package-lock.json"]

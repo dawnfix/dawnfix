@@ -180,3 +180,12 @@ test('doctor accepts a GitLab setup and lists the CI/CD variables to check', () 
   assert.equal(none.code, 1);
   assert.match(none.out, /no Dawnfix include in \.gitlab-ci\.yml/);
 });
+
+test('gitlab: what changes the code that runs goes in the include inputs, never a variable (M6)', () => {
+  const r = run(['init', '--dry-run', '--host', 'gitlab', '--log-group', 'a', '--autonomy', 'draft-pr',
+    '--install-command', 'npm ci'], { cwd: gitlabRepo() });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /\n {4}inputs: \{ install_command: "npm ci" \}\n/);
+  assert.doesNotMatch(r.out, /DAWNFIX_INSTALL_COMMAND/);
+  assert.match(r.out, /Minimum role to use pipeline variables/);
+});

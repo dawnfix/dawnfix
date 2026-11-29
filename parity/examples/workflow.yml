@@ -36,7 +36,7 @@ jobs:
 
       # Two accounts? Keep this one role and set role_arn per environment in .parity.yml;
       # parity assumes each (read-only) role itself.
-      - uses: dawnfix/dawnfix/parity@v0
+      - uses: dawnfix/dawnfix/parity@c4870919aba5ef4b8218b985725e73e56151c7c5 # v0.6.1: pin a release commit, never @v0 (this job holds AWS credentials)
         with:
           left: dev
           right: prod
