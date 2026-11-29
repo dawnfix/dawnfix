@@ -189,8 +189,8 @@ def test_a_checkout_under_home_keeps_its_edits_allowed(setup, capsys):
     assert "Edit(./.dawnfix-run/out/**)" in agent.tools("diagnose", None)[0].split(",")
 
 
-def test_denies_that_cover_the_checkout_are_dropped(tmp_path):
-    home = tmp_path / "h"
+def test_denies_that_cover_the_checkout_are_dropped():
+    home = Path("/dawnfix-test-home/ci")  # no symlink in it, and not under /tmp (tmp_path on Linux)
     deny = agent.tools("fix", None)[2]["permissions"]["deny"]
     assert set(agent._covering_workdir(deny, home / ".cache" / "ci" / "app", str(home))) == {"Edit(~/.*)", "Edit(~/.*/**)"}
     if Path("/tmp").resolve() == Path("/tmp"):  # not on macOS, where /tmp is /private/tmp
