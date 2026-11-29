@@ -83,10 +83,11 @@ def test_parity_without_a_key_says_the_workflow_line(tmp_path, capsys):
     http = FakeHttp()
     assert run_tool_report("parity", tmp_path / "p.json", env={}, ctx=GL, http=http) == 0
     assert capsys.readouterr().err == TOOLS["parity"]["need"] + "\n" and http.calls == []
-    wf = (Path(__file__).resolve().parents[2] / "public/.github/workflows/parity.yml").read_text()
-    assert f'need_key="{TOOLS["parity"]["need"]}"' in wf
-    wf = (Path(__file__).resolve().parents[2] / "public/.github/workflows/flare.yml").read_text()
-    assert f'need_key="{TOOLS["flare"]["need"]}"' in wf
+    # The reusable workflows: public/.github/workflows here, .github/workflows in the public cut.
+    root = Path(__file__).resolve().parents[2]
+    wfs = next(d for d in (root / "public/.github/workflows", root / ".github/workflows") if d.is_dir())
+    assert f'need_key="{TOOLS["parity"]["need"]}"' in (wfs / "parity.yml").read_text()
+    assert f'need_key="{TOOLS["flare"]["need"]}"' in (wfs / "flare.yml").read_text()
 
 
 def test_parity_from_gitlab_sends_the_document_with_repo_run_and_host(tmp_path, capsys):
