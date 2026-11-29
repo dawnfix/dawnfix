@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Dawnfix Parity for GitLab CI (https://github.com/dawnfix/dawnfix): `parity check` between two
+# environments, read-only, and (with an Enterprise key) the data behind the weekly secrets email
+# and the status page. The same check as the GitHub reusable workflow parity.yml. Copy this file,
+# or include it at a pinned release tag with its hash (`npx dawnfix init --host gitlab --tools
+# parity` writes this for you):
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/dawnfix/dawnfix/v<VERSION>/templates/gitlab/dawnfix-parity.gitlab-ci.yml
+#       integrity: sha256-<base64 SHA-256 of this file>
+#
+# Two jobs, each a fresh container:
+#   dawnfix-parity         the cloud OIDC token (id_tokens:) and nothing else; one read-only role
+#                          per environment (parity/iam/parity-role-gitlab.yaml), assumed by the AWS
+#                          SDK from the token file, so no AWS key is ever written. The report: this
+#                          job's log, and summary.md in its artifact (key, parameter and secret names)
+#   dawnfix-parity-report  the Enterprise key only (environment dawnfix-report); optional. Sends the
+#                          counts-only document (parity-ingest.json), printed in its log first
+#
+# CI/CD variables (Settings > CI/CD > Variables). Not secret:
+#   PARITY_LEFT_ROLE_ARN    the left environment's read-only role (required)
+#   PARITY_RIGHT_ROLE_ARN   the right environment's role; unset = the left role reads both
+#   PARITY_LEFT, PARITY_RIGHT   environment names in .parity.yml; default dev and prod
+#   PARITY_AWS_REGION       region for STS; default us-east-1 (.parity.yml sets each environment's own)
+#   PARITY_FAIL_ON          optional `--fail-on` list; default parity's
+# Secret, masked and protected, scoped to the environment dawnfix-report (the same variable as
+# Dawnfix's own report job):
+#   DAWNFIX_ENTERPRISE_KEY  optional, Enterprise only. Without it the check runs the same and
+#                           nothing is sent anywhere
+#
+# When it runs: a pipeline schedule on the default branch with DAWNFIX_PARITY=true (weekly is
+# enough, e.g. "41 5 * * 1"), a pipeline run by hand with it, and every push to the default branch
+# that changes .parity.yml. Your other pipelines are untouched. The jobs are in the `test` stage
+# (if your file lists its own `stages:`, keep `test` in it) and ordered by `needs:`.
+# Drift fails dawnfix-parity (exit 1), as the GitHub workflow fails its run; the names are in its
+# artifact. In a public project, job logs and artifacts can be public: run this in a private one
+# (the artifact is limited to Developers and up).
+
+.dawnfix-parity-rules:
+  rules:
+    - if: $DAWNFIX_PARITY == "true" && ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api")
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: [.parity.yml]
+
+.dawnfix-parity-python:
+  extends: .dawnfix-parity-rules
+  image: python:3.12-slim-trixie@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
+  stage: test
+  variables:
+    DAWNFIX_VERSION: "0.6.0"
+
+.dawnfix-parity-install: &dawnfix-parity-install |
+  python3 -m venv /opt/dawnfix
+  /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "${DAWNFIX_PIP_SPEC:-dawnfix==$DAWNFIX_VERSION}"
+  export PATH="/opt/dawnfix/bin:$PATH"
+
+dawnfix-parity:
+  extends: .dawnfix-parity-python
+  needs: []
+  timeout: 15m
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: $CI_SERVER_URL
+  script:
+    - *dawnfix-parity-install
+    - |
+      left="${PARITY_LEFT:-dev}"; right="${PARITY_RIGHT:-prod}"
+      out=.dawnfix-out/parity; mkdir -p "$out"
+      parity -c .parity.yml validate
+      if [ -z "$PARITY_LEFT_ROLE_ARN" ]; then echo "dawnfix-parity: set the CI/CD variable PARITY_LEFT_ROLE_ARN"; exit 2; fi
+      # One AWS profile per environment, each assumed from the job's OIDC token file by the AWS
+      # SDK (AssumeRoleWithWebIdentity): no access key is written anywhere.
+      umask 077
+      mkdir -p /run/dawnfix && printf %s "$GITLAB_OIDC_TOKEN" > /run/dawnfix/oidc-token
+      unset GITLAB_OIDC_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_ROLE_ARN AWS_WEB_IDENTITY_TOKEN_FILE
+      export AWS_CONFIG_FILE=/run/dawnfix/aws-config AWS_SHARED_CREDENTIALS_FILE=/dev/null
+      for side in left right; do
+        if [ "$side" = left ]; then arn="$PARITY_LEFT_ROLE_ARN"; else arn="${PARITY_RIGHT_ROLE_ARN:-$PARITY_LEFT_ROLE_ARN}"; fi
+        printf '[profile dawnfix-parity-%s]\nrole_arn = %s\nweb_identity_token_file = /run/dawnfix/oidc-token\nrole_session_name = dawnfix-parity-%s\nregion = %s\n\n' \
+          "$side" "$arn" "$CI_PIPELINE_ID" "${PARITY_AWS_REGION:-us-east-1}" >> "$AWS_CONFIG_FILE"
+      done
+      umask 022
+      # Exit 0 pass, 1 drift: both write the summary and the counts. 2 config, 3 AWS, 4 read-only
+      # guard: nothing is sent and the job fails with that code.
+      set -- -c .parity.yml check --left "$left" --right "$right" --inventory \
+        --aws-profile "$left=dawnfix-parity-left" --aws-profile "$right=dawnfix-parity-right" \
+        --summary "$out/summary.md" --ingest-out "$out/parity-ingest.json"
+      [ -z "$PARITY_FAIL_ON" ] || set -- "$@" --fail-on "$PARITY_FAIL_ON"
+      code=0; parity "$@" || code=$?
+      rm -rf /run/dawnfix
+      echo "$code" > "$out/exit_code"
+      case "$code" in
+        0) echo "parity: no drift" ;;
+        1) echo "parity: drift found; the names are in this job's artifact, $out/summary.md"
+           echo "config drift between $left and $right"; exit 1 ;;
+        *) echo "parity exited $code (2 config, 3 AWS error, 4 read-only guard refused a call)"; exit "$code" ;;
+      esac
+  artifacts:
+    name: dawnfix-parity
+    paths: [.dawnfix-out/parity/]
+    access: developer
+    expire_in: 30 days
+    when: always
+
+dawnfix-parity-report:
+  extends: .dawnfix-parity-python
+  needs: [{ job: dawnfix-parity, artifacts: true }]
+  environment: { name: dawnfix-report, action: prepare }
+  # The same rules, run also when the check failed on drift (when: always).
+  rules:
+    - if: $DAWNFIX_PARITY == "true" && ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api")
+      when: always
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: [.parity.yml]
+      when: always
+  allow_failure: true
+  timeout: 10m
+  script:
+    # Without DAWNFIX_ENTERPRISE_KEY: one line, nothing sent. Only after a check that finished
+    # (pass or drift), as the GitHub workflow does.
+    - |
+      code=$(cat .dawnfix-out/parity/exit_code 2>/dev/null || true)
+      if [ "$code" != 0 ] && [ "$code" != 1 ]; then echo "dawnfix: the parity check did not finish; nothing to send"; exit 0; fi
+    - *dawnfix-parity-install
+    - dawnfix run report --parity .dawnfix-out/parity/parity-ingest.json

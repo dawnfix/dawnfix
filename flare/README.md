@@ -148,6 +148,17 @@ the optional Dawnfix Enterprise key (`DAWNFIX_ENTERPRISE_KEY`) the workflow also
 document to `/v1/flare`, and a rising critical/high/medium count against the previous run
 emails the workspace the same day. The hosted service never sees a Cloudflare token.
 
+GitLab CI and Bitbucket Pipelines run the same audit with `npx dawnfix@<version> flare` (the npm
+package of the release, an immutable version): include `templates/gitlab/dawnfix-flare.gitlab-ci.yml`
+(job `dawnfix-flare`, the token masked, protected and scoped to the environment `dawnfix-flare`,
+the baseline in the project's cache; job `dawnfix-flare-report`, the Enterprise key only) and a
+daily schedule with `DAWNFIX_FLARE=true`, or merge the custom pipeline of
+`templates/bitbucket/bitbucket-pipelines-flare.yml` (step `dawnfix flare`, deployment
+`dawnfix-flare` holding the token and the optional Enterprise key). The table with the names
+goes to the job's artifact, not its log. On Bitbucket, secret-change tracking between runs is
+coming soon (its caches are write-once). `npx dawnfix init --host gitlab|bitbucket --tools flare`
+writes either.
+
 ## Severity adjustments
 
 - workers.dev / preview URLs behind Access: an Access app on `<script>.<sub>.workers.dev`,

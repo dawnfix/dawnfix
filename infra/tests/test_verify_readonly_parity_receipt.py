@@ -186,14 +186,23 @@ def test_expect_sub_pins_the_repository(capsys):
 @pytest.mark.parametrize("principal", [{"AWS": "arn:aws:iam::210987654321:root"}, {"Service": "lambda.amazonaws.com"},
                                        {"Federated": "arn:aws:iam::123456789012:oidc-provider/gitlab.com"}])
 def test_the_trust_is_github_oidc_only(principal):
+    # Receipt: GitHub OIDC only. Parity also runs on GitLab and Bitbucket: their OIDC is allowed,
+    # but only with the template's conditions (test_parity_role_ci.py), so a bare gitlab.com
+    # statement fails on its missing aud and sub.
     trust = _trust("repo:example-org/example-app:environment:dawnfix-receipt")
     trust["Statement"].append({"Effect": "Allow", "Principal": principal, "Action": "sts:AssumeRole"})
-    for make, role, profile in ((receipt, RECEIPT_ROLE, RECEIPT), (parity, PARITY_ROLE, PARITY)):
+    gitlab = principal.get("Federated", "").endswith("/gitlab.com")
+    for make, role, profile, who in ((receipt, RECEIPT_ROLE, RECEIPT, "GitHub OIDC"),
+                                     (parity, PARITY_ROLE, PARITY, "GitHub, GitLab or Bitbucket OIDC")):
         f = make(trust=trust)
         report = vr.verify(f.client, role, profile=profile)
         f.done()
-        assert report.trust_problems == [
-            "trust policy allows a principal other than GitHub OIDC: " + json.dumps(principal, sort_keys=True)]
+        if gitlab and profile is PARITY:
+            assert report.trust_problems == ["GitLab OIDC trust without an aud condition",
+                                             "GitLab OIDC trust without a sub condition: any project could assume it"]
+        else:
+            assert report.trust_problems == [
+                f"trust policy allows a principal other than {who}: " + json.dumps(principal, sort_keys=True)]
 
 
 def test_a_role_that_trusts_no_github_oidc_is_refused():

@@ -6,6 +6,8 @@
 | `parity-hash-mode-addon.json` | same role, only if you use `--compare-hashes` | reads values to hash them in memory; scope `Resource` to your prefixes |
 | `github-oidc-trust-policy.json` | trust policy of that role | GitHub Actions OIDC; replace `ACCOUNT_ID`, `OWNER/REPO` (the whole `repo:OWNER/REPO` with the `sub_claim_prefix` for the immutable subject, below) |
 | `parity-role.yaml` | CloudFormation: the role with that trust and the metadata policy | `SubjectPrefix`, `CreateOIDCProvider` / `ExistingOIDCProviderArn`, `IncludeLambdaEnv` / `IncludeEcsEnv` |
+| `parity-role-gitlab.yaml` | CloudFormation: the same policy, trusting GitLab OIDC (`templates/gitlab/dawnfix-parity.gitlab-ci.yml`) | `ProjectPath`, `Branch` (exact `project_path:...:ref_type:branch:ref:...`); `IncludeLambdaEnv` / `IncludeEcsEnv` default `false` |
+| `parity-role-bitbucket.yaml` | CloudFormation: the same policy, trusting one Bitbucket workspace's OIDC (`templates/bitbucket/bitbucket-pipelines-parity.yml`) | `Workspace`, `WorkspaceUuid`, `RepositoryUuid`, `EnvironmentUuid` (required); `IncludeLambdaEnv` / `IncludeEcsEnv` default `false` |
 
 The metadata policy grants no value-reading action: with it alone, parity physically
 cannot read an SSM parameter value or a Secrets Manager secret. `ecs:DescribeTaskDefinition`
@@ -52,6 +54,23 @@ access to a branch can use. Never attach `parity-hash-mode-addon.json` to a role
 PR tokens can assume. For tighter control, bind the job to a protected GitHub
 Environment and trust `repo:OWNER/REPO:environment:<name>` instead (`Environment=` with
 `parity-role.yaml`).
+
+## GitLab and Bitbucket
+
+`parity-role-gitlab.yaml` trusts one gitlab.com project on one branch, exactly
+(`project_path:GROUP/PROJECT:ref_type:branch:ref:main`, StringEquals): keep that branch
+protected. `parity-role-bitbucket.yaml` trusts only steps in ONE deployment environment of one
+repository (`{REPO-UUID}:{ENV-UUID}:*`): Bitbucket's token names no branch, so a trust for the
+whole repository would let any branch's or pull request's pipeline assume the role. Use the
+environment `dawnfix-parity` the template's step runs in, and restrict it to your main branch
+(Repository settings > Deployments > Deployment permissions, Bitbucket Premium). Without that
+setting, anyone with write access can still run a branch pipeline in the environment.
+
+Both default `IncludeLambdaEnv` and `IncludeEcsEnv` to `false` (the GitHub role defaults them to
+`true`): set them to `true` only where whoever can run the pipeline may read those values, and
+check the role with `--no-lambda-env` / `--no-ecs-env` when they are off.
+`verify_readonly.py --profile parity` accepts these two trusts in exactly these forms and
+refuses any other (a repository-wide Bitbucket subject included).
 
 ## GitHub's immutable OIDC subject
 

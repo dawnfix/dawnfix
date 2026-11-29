@@ -165,6 +165,15 @@ Read-only, and free to run:
   trend and a Monday "unread / never-rotated / orphaned secrets" section in the digest, with
   a link back to the Actions run where the names are. Monthly subscription, priced per
   organization: https://dawnfix.dev/pricing.
+- **GitLab CI and Bitbucket Pipelines**, the same check: include
+  `templates/gitlab/dawnfix-parity.gitlab-ci.yml` (jobs `dawnfix-parity`, OIDC only, and
+  `dawnfix-parity-report`, the Enterprise key only), or merge the custom pipeline of
+  `templates/bitbucket/bitbucket-pipelines-parity.yml` (step `dawnfix parity`, deployment
+  `dawnfix-parity`). `npx dawnfix init --host gitlab|bitbucket --tools parity` writes either and
+  prints the steps. The roles are `iam/parity-role-gitlab.yaml` and `iam/parity-role-bitbucket.yaml`
+  ([iam/README.md](iam/README.md)); the AWS SDK assumes one per environment from the job's OIDC
+  token file, and the names are in the job's log and its artifact, `summary.md`. Parity reads
+  AWS; GCP is coming soon.
 
 ```yaml
 permissions: { id-token: write, contents: read }

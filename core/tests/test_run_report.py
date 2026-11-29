@@ -1,5 +1,6 @@
 """dawnfix run report: the Enterprise POSTs, skipped quietly with the standard line."""
 import json
+from pathlib import Path
 
 from dawnfix_core.run.context import detect
 from dawnfix_core.run.report import NEED_KEY, run_report
@@ -67,3 +68,64 @@ def test_a_gitlab_subgroup_project_and_a_bitbucket_repo_send_their_full_path_unc
     assert run_report(env={"DAWNFIX_ENTERPRISE_KEY": ENTERPRISE}, ctx=bitbucket, http=http,
                       ingest=tmp_path / "ingest.json") == 0
     assert http.calls[0]["headers"]["X-Dawnfix-Repo"] == "example-workspace/my-repo"
+
+
+# --- Parity and Flare from the GitLab and Bitbucket templates ---------------------------------
+
+GL = detect({"GITLAB_CI": "true", "CI_PROJECT_PATH": "acme/platform/infrastructure", "CI_PIPELINE_ID": "2817",
+             "CI_SERVER_HOST": "gitlab.com"})
+BB = detect({"BITBUCKET_BUILD_NUMBER": "96", "BITBUCKET_REPO_FULL_NAME": "acme/edge"})
+
+
+def test_parity_without_a_key_says_the_workflow_line(tmp_path, capsys):
+    from dawnfix_core.run.report import TOOLS, run_tool_report
+    (tmp_path / "p.json").write_text('{"schema":"dawnfix.parity/1"}')
+    http = FakeHttp()
+    assert run_tool_report("parity", tmp_path / "p.json", env={}, ctx=GL, http=http) == 0
+    assert capsys.readouterr().err == TOOLS["parity"]["need"] + "\n" and http.calls == []
+    wf = (Path(__file__).resolve().parents[2] / "public/.github/workflows/parity.yml").read_text()
+    assert f'need_key="{TOOLS["parity"]["need"]}"' in wf
+    wf = (Path(__file__).resolve().parents[2] / "public/.github/workflows/flare.yml").read_text()
+    assert f'need_key="{TOOLS["flare"]["need"]}"' in wf
+
+
+def test_parity_from_gitlab_sends_the_document_with_repo_run_and_host(tmp_path, capsys):
+    from dawnfix_core.run.report import run_tool_report
+    doc = b'{"schema":"dawnfix.parity/1","failing":3}\n'
+    (tmp_path / "p.json").write_bytes(doc)
+    http = FakeHttp({("POST", "/v1/parity"): (201, {})})
+    assert run_tool_report("parity", tmp_path / "p.json", env={"DAWNFIX_ENTERPRISE_KEY": ENTERPRISE}, ctx=GL, http=http) == 0
+    (c,) = http.calls
+    assert c["url"] == "https://dawnfix.dev/v1/parity" and c["body"] == doc
+    assert c["headers"]["X-Dawnfix-Repo"] == "acme/platform/infrastructure" and c["headers"]["X-Dawnfix-Run"] == "2817"
+    assert c["headers"]["X-Dawnfix-Host"] == "gitlab" and c["headers"]["Authorization"] == f"Bearer {ENTERPRISE}"
+    err = capsys.readouterr().err
+    assert '{"schema":"dawnfix.parity/1","failing":3}' in err and "parity: HTTP 201, run recorded" in err and ENTERPRISE not in err
+
+
+def test_flare_from_bitbucket_alert_wrong_schema_and_refusals(tmp_path, capsys):
+    from dawnfix_core.run.report import run_tool_report
+    (tmp_path / "f.json").write_text('{"schema":"dawnfix.flare/1"}')
+    env = {"DAWNFIX_ENTERPRISE_KEY": ENTERPRISE}
+    http = FakeHttp({("POST", "/v1/flare"): (201, {"alert": True})})
+    assert run_tool_report("flare", tmp_path / "f.json", env=env, ctx=BB, http=http) == 0
+    assert http.calls[0]["headers"]["X-Dawnfix-Host"] == "bitbucket" and http.calls[0]["headers"]["X-Dawnfix-Run"] == "96"
+    assert "new exposure since the last run" in capsys.readouterr().err
+    (tmp_path / "x.json").write_text('{"schema":"dawnfix.parity/1"}')
+    http = FakeHttp()
+    assert run_tool_report("flare", tmp_path / "x.json", env=env, ctx=BB, http=http) == 0
+    assert http.calls == [] and "is not a dawnfix.flare/1 document; nothing sent" in capsys.readouterr().err
+    for code, says in ((402, "HTTP 402"), (401, "HTTP 401"), (403, "revoked"), (400, "rejected the payload"), (429, "rate limited"), (500, "POST failed (HTTP 500)")):
+        assert run_tool_report("flare", tmp_path / "f.json", env=env, ctx=BB, http=FakeHttp({("POST", "/v1/flare"): (code, {})})) == 0
+        assert says in capsys.readouterr().err
+    assert run_tool_report("flare", tmp_path / "f.json", env={"DAWNFIX_ENTERPRISE_KEY": "a b"}, ctx=BB, http=FakeHttp()) == 0
+    assert "nothing sent" in capsys.readouterr().err
+
+
+def test_the_cli_refuses_cloud_credentials_and_mixing(tmp_path):
+    from dawnfix_core.run.cli import main
+    (tmp_path / "f.json").write_text('{"schema":"dawnfix.flare/1"}')
+    env = {"BITBUCKET_BUILD_NUMBER": "96", "BITBUCKET_REPO_FULL_NAME": "acme/edge"}
+    assert main(["report", "--flare", str(tmp_path / "f.json")], env=env, http=FakeHttp()) == 0
+    assert main(["report", "--flare", str(tmp_path / "f.json")], env={**env, "AWS_WEB_IDENTITY_TOKEN_FILE": "/x"}, http=FakeHttp()) == 2
+    assert main(["report", "--parity", str(tmp_path / "f.json"), "--ingest", "i.json"], env=env, http=FakeHttp()) == 2

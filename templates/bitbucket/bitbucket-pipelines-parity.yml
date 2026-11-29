@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Dawnfix Parity for Bitbucket Pipelines (https://github.com/dawnfix/dawnfix): `parity check`
+# between two environments, read-only, and (with an Enterprise key) the data behind the weekly
+# secrets email and the status page. The same check as the GitHub reusable workflow parity.yml.
+# Bitbucket has no remote include: copy this file to bitbucket-pipelines.yml, or merge its custom
+# pipeline `dawnfix-parity` into yours (`npx dawnfix init --host bitbucket --tools parity` does this).
+#
+# One custom pipeline, `dawnfix-parity`, run by a schedule (Repository settings > Pipelines >
+# Schedules: your main branch, pipeline custom: dawnfix-parity; weekly is enough) or by hand after
+# a change to .parity.yml. It never runs on a push. One step, `dawnfix parity`:
+#   - the Bitbucket OIDC token (oidc: true): one read-only role per environment
+#     (parity/iam/parity-role-bitbucket.yaml), assumed by the AWS SDK from the token file, so no AWS
+#     key is ever written. Deployment dawnfix-parity: set EnvironmentUuid in the role to its UUID and
+#     only this step can assume the role
+#   - the report: this step's log, and summary.md in its artifact (key, parameter and secret names)
+#   - with DAWNFIX_ENTERPRISE_KEY: the counts-only document (parity-ingest.json), printed in the log
+#     before it is sent, after the token and the AWS profiles are gone
+#
+# Variables. Repository variables (not secret):
+#   PARITY_LEFT_ROLE_ARN    the left environment's read-only role (required)
+#   PARITY_RIGHT_ROLE_ARN   the right environment's role; unset = the left role reads both
+#   PARITY_LEFT, PARITY_RIGHT   environment names in .parity.yml; default dev and prod
+#   PARITY_AWS_REGION       region for STS; default us-east-1 (.parity.yml sets each environment's own)
+#   PARITY_FAIL_ON          optional `--fail-on` list; default parity's
+# A SECURED deployment variable of the environment dawnfix-parity (Repository settings > Deployments):
+#   DAWNFIX_ENTERPRISE_KEY  optional, Enterprise only. Without it the check runs the same and
+#                           nothing is sent anywhere
+# Drift fails the step (exit 1), as the GitHub workflow fails its run; the names are in its
+# artifact. Run it in a private repository: in a public one, pipeline logs are public.
+
+pipelines:
+  custom:
+    dawnfix-parity:
+      - step:
+          name: dawnfix parity
+          image: python:3.12-slim-trixie@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
+          deployment: dawnfix-parity
+          oidc: true
+          max-time: 15
+          script:
+            - |
+              export DAWNFIX_VERSION="0.6.0"
+              python3 -m venv /opt/dawnfix
+              /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "${DAWNFIX_PIP_SPEC:-dawnfix==$DAWNFIX_VERSION}"
+              export PATH="/opt/dawnfix/bin:$PATH"
+              left="${PARITY_LEFT:-dev}"; right="${PARITY_RIGHT:-prod}"
+              out=.dawnfix-out/parity; mkdir -p "$out"
+              parity -c .parity.yml validate
+              if [ -z "$PARITY_LEFT_ROLE_ARN" ]; then echo "dawnfix parity: set the repository variable PARITY_LEFT_ROLE_ARN"; exit 2; fi
+              # One AWS profile per environment, each assumed from the step's OIDC token file by the
+              # AWS SDK (AssumeRoleWithWebIdentity): no access key is written anywhere.
+              umask 077
+              mkdir -p /run/dawnfix && printf %s "$BITBUCKET_STEP_OIDC_TOKEN" > /run/dawnfix/oidc-token
+              unset BITBUCKET_STEP_OIDC_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_ROLE_ARN AWS_WEB_IDENTITY_TOKEN_FILE
+              export AWS_CONFIG_FILE=/run/dawnfix/aws-config AWS_SHARED_CREDENTIALS_FILE=/dev/null
+              for side in left right; do
+                if [ "$side" = left ]; then arn="$PARITY_LEFT_ROLE_ARN"; else arn="${PARITY_RIGHT_ROLE_ARN:-$PARITY_LEFT_ROLE_ARN}"; fi
+                printf '[profile dawnfix-parity-%s]\nrole_arn = %s\nweb_identity_token_file = /run/dawnfix/oidc-token\nrole_session_name = dawnfix-parity-%s\nregion = %s\n\n' \
+                  "$side" "$arn" "$BITBUCKET_BUILD_NUMBER" "${PARITY_AWS_REGION:-us-east-1}" >> "$AWS_CONFIG_FILE"
+              done
+              umask 022
+              # Exit 0 pass, 1 drift: both write the summary and the counts. 2 config, 3 AWS, 4
+              # read-only guard: nothing is sent and the step fails with that code.
+              set -- -c .parity.yml check --left "$left" --right "$right" --inventory \
+                --aws-profile "$left=dawnfix-parity-left" --aws-profile "$right=dawnfix-parity-right" \
+                --summary "$out/summary.md" --ingest-out "$out/parity-ingest.json"
+              [ -z "$PARITY_FAIL_ON" ] || set -- "$@" --fail-on "$PARITY_FAIL_ON"
+              code=0; parity "$@" || code=$?
+              # The token and the profiles go before anything is sent.
+              rm -rf /run/dawnfix; unset AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE
+              case "$code" in
+                0) echo "parity: no drift" ;;
+                1) echo "parity: drift found; the names are in this step's artifact, $out/summary.md" ;;
+                *) echo "parity exited $code (2 config, 3 AWS error, 4 read-only guard refused a call)"; exit "$code" ;;
+              esac
+              # Without DAWNFIX_ENTERPRISE_KEY: one line, nothing sent.
+              dawnfix run report --parity "$out/parity-ingest.json"
+              if [ "$code" = 1 ]; then echo "config drift between $left and $right"; exit 1; fi
+          artifacts:
+            - .dawnfix-out/parity/**

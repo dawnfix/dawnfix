@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Dawnfix Flare for GitLab CI (https://github.com/dawnfix/dawnfix): the read-only audit of the
+# Cloudflare account(s) your token sees, plus the wrangler files in this project, and (with an
+# Enterprise key) the data behind the new-exposure email and the status page. The same audit as
+# the GitHub reusable workflow flare.yml. Copy this file, or include it at a pinned release tag
+# with its hash (`npx dawnfix init --host gitlab --tools flare` writes this for you):
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/dawnfix/dawnfix/v<VERSION>/templates/gitlab/dawnfix-flare.gitlab-ci.yml
+#       integrity: sha256-<base64 SHA-256 of this file>
+#
+# Two jobs, each a fresh container holding one secret:
+#   dawnfix-flare         the Cloudflare token(s) only (environment dawnfix-flare). Runs the Flare
+#                         CLI of this release (npm dawnfix@DAWNFIX_VERSION, an immutable version).
+#                         The table with hostnames, script, zone and token names goes to its
+#                         artifact (flare.txt, summary.md), not the log; the log gets the counts
+#   dawnfix-flare-report  the Enterprise key only (environment dawnfix-report); optional. Sends the
+#                         counts-only document (flare-ingest.json), printed in its log first
+#
+# CI/CD variables (Settings > CI/CD > Variables). Secrets are masked, protected, and scoped to ONE
+# environment, so no other job ever holds them:
+#   FLARE_CLOUDFLARE_API_TOKEN       scope dawnfix-flare    read-only Cloudflare API token
+#                                                           (flare/README.md, "Token")
+#   FLARE_CLOUDFLARE_API_TOKEN_2..5  scope dawnfix-flare    optional, further accounts
+#   DAWNFIX_ENTERPRISE_KEY           scope dawnfix-report   optional, Enterprise only (the same
+#                                                           variable as Dawnfix's own report job)
+#   FLARE_FAIL_ON (not secret)       fail the job at/above this severity
+#                                    (critical|high|medium|low|info); default never: the email is
+#                                    the alert
+#
+# When it runs: a pipeline schedule on the default branch with DAWNFIX_FLARE=true (daily, e.g.
+# "17 5 * * *"), or a pipeline run by hand with it. Your other pipelines are untouched. The
+# secret-name baseline (script -> secret NAMES, never values) is kept in this project's cache.
+# The jobs are in the `test` stage (if your file lists its own `stages:`, keep `test` in it).
+# In a public project, job artifacts can be public: run this in a private one (the artifact is
+# limited to Developers and up). The Cloudflare token goes only to api.cloudflare.com.
+
+.dawnfix-flare-rules:
+  rules:
+    - if: $DAWNFIX_FLARE == "true" && ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api")
+
+dawnfix-flare:
+  extends: .dawnfix-flare-rules
+  image: node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6
+  stage: test
+  needs: []
+  timeout: 15m
+  environment: { name: dawnfix-flare, action: prepare }
+  variables:
+    DAWNFIX_VERSION: "0.6.0"
+    npm_config_ignore_scripts: "true"
+    npm_config_update_notifier: "false"
+    npm_config_fund: "false"
+  cache:
+    key: dawnfix-flare-state-$CI_DEFAULT_BRANCH
+    paths: [.dawnfix-flare-state/]
+    when: always
+  script:
+    - |
+      out=.dawnfix-out/flare; mkdir -p "$out" .dawnfix-flare-state
+      if [ -z "$FLARE_CLOUDFLARE_API_TOKEN$FLARE_CLOUDFLARE_API_TOKEN_2$FLARE_CLOUDFLARE_API_TOKEN_3$FLARE_CLOUDFLARE_API_TOKEN_4$FLARE_CLOUDFLARE_API_TOKEN_5" ]; then
+        echo "FLARE_CLOUDFLARE_API_TOKEN is not set (masked, protected, environment dawnfix-flare)"; echo 2 > "$out/exit_code"; exit 2
+      fi
+      # The baseline is updated only by an audit that finished: a work copy, kept on 0 or 1.
+      state=/tmp/dawnfix-flare-state.json
+      [ ! -f .dawnfix-flare-state/state.json ] || cp .dawnfix-flare-state/state.json "$state"
+      set -- --token-env FLARE_CLOUDFLARE_API_TOKEN --token-env FLARE_CLOUDFLARE_API_TOKEN_2 \
+        --token-env FLARE_CLOUDFLARE_API_TOKEN_3 --token-env FLARE_CLOUDFLARE_API_TOKEN_4 \
+        --token-env FLARE_CLOUDFLARE_API_TOKEN_5 --state "$state" --fail-on "${FLARE_FAIL_ON:-never}" --no-color \
+        --json "$out/flare.json" --summary "$out/summary.md" --ingest-out "$out/flare-ingest.json"
+      # This project's wrangler files too, when it has any (matched to the deployed Workers).
+      if [ -n "$(find . \( -name node_modules -o -name '.?*' \) -prune -o \( -name wrangler.toml -o -name wrangler.json -o -name wrangler.jsonc \) -print | head -1)" ]; then
+        set -- "$@" --repos "$CI_PROJECT_DIR"
+      fi
+      # Exit 0 done, 1 a finding at/above FLARE_FAIL_ON: both write the counts. 2 usage/config error.
+      # The table on stdout holds names: it goes to the artifact, not the log.
+      code=0; npx --yes "dawnfix@$DAWNFIX_VERSION" flare "$@" > "$out/flare.txt" || code=$?
+      echo "$code" > "$out/exit_code"
+      case "$code" in
+        0|1)
+          cp "$state" .dawnfix-flare-state/state.json 2>/dev/null || true
+          node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=Object.entries(d.summary||{}).filter(([,n])=>n>0).map(([k,n])=>n+" "+k);console.log("flare: "+(s.length?s.join(", "):"no findings"))' "$out/flare-ingest.json"
+          echo "flare: the names are in this job's artifact, $out/summary.md"
+          if [ "$code" = 1 ]; then echo "flare: a finding is at or above ${FLARE_FAIL_ON}"; exit 1; fi ;;
+        *) echo "flare exited $code (2: usage or config error, see the line above)"; exit "$code" ;;
+      esac
+  artifacts:
+    name: dawnfix-flare
+    paths: [.dawnfix-out/flare/]
+    access: developer
+    expire_in: 30 days
+    when: always
+
+dawnfix-flare-report:
+  image: python:3.12-slim-trixie@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
+  stage: test
+  needs: [{ job: dawnfix-flare, artifacts: true }]
+  environment: { name: dawnfix-report, action: prepare }
+  # The same rule, run also when the audit failed on FLARE_FAIL_ON (when: always).
+  rules:
+    - if: $DAWNFIX_FLARE == "true" && ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api")
+      when: always
+  allow_failure: true
+  timeout: 10m
+  variables:
+    DAWNFIX_VERSION: "0.6.0"
+  script:
+    # Without DAWNFIX_ENTERPRISE_KEY: one line, nothing sent. Only after an audit that finished.
+    - |
+      code=$(cat .dawnfix-out/flare/exit_code 2>/dev/null || true)
+      if [ "$code" != 0 ] && [ "$code" != 1 ]; then echo "dawnfix: the flare audit did not finish; nothing to send"; exit 0; fi
+    - |
+      python3 -m venv /opt/dawnfix
+      /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "${DAWNFIX_PIP_SPEC:-dawnfix==$DAWNFIX_VERSION}"
+      export PATH="/opt/dawnfix/bin:$PATH"
+    - dawnfix run report --flare .dawnfix-out/flare/flare-ingest.json
