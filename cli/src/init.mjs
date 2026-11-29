@@ -179,7 +179,7 @@ export function renderCaller(a) {
   return [
     `# Dawnfix (${REPO_URL}), written by \`npx dawnfix init\`. The jobs are in the`,
     "# reusable workflow below. Keep all four permissions, even for diagnose: GitHub checks every job's against them.",
-    'name: dawnfix',
+    'name: Dawnfix',
     'on:',
     `  schedule: [{ cron: ${q(a.schedule)} }] # the \`schedule\` of .dawnfix.yml`,
     '  workflow_dispatch: { inputs: { baseline: { type: boolean }, dry_run: { type: boolean } } }',

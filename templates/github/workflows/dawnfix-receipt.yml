@@ -56,7 +56,7 @@
 #   - Cost Explorer bills $0.01 per request: one per deploy per run at most, none for a
 #     deploy whose days are not over yet, none when the cached answer has settled.
 
-name: dawnfix-receipt
+name: Dawnfix Receipt
 
 on:
   deployment_status:
@@ -82,7 +82,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job installs dawnfix==DAWNFIX_VERSION (core
 # and receipt) from PyPI. CORE_REF is the fallback: a tag or commit SHA to install from git.
 env:
-  DAWNFIX_VERSION: "0.5.6"
+  DAWNFIX_VERSION: "0.5.7"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
 
 jobs:

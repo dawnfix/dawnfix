@@ -10,7 +10,7 @@
 #
 # Call it from .github/workflows/dawnfix.yml in your repo (`npx dawnfix init` writes this):
 #
-#   name: dawnfix
+#   name: Dawnfix
 #   on:
 #     schedule: [{ cron: "17 * * * *" }]        # the `schedule` of .dawnfix.yml
 #     workflow_dispatch: { inputs: { baseline: { type: boolean }, dry_run: { type: boolean } } }
@@ -69,7 +69,7 @@
 #   POST {ingest-url}/v1/prs      publish job after opening a PR (open); pr-state job when one is
 #                                 closed (merged | closed)
 
-name: dawnfix
+name: Dawnfix
 
 on:
   workflow_call:
@@ -159,7 +159,7 @@ permissions: {}
 # CORE_REF is the fallback: a tag or commit SHA of github.com/dawnfix/dawnfix. When it is set,
 # dawnfix-core is installed from git at that ref and the instructions are loaded from it.
 env:
-  DAWNFIX_VERSION: "0.5.6"
+  DAWNFIX_VERSION: "0.5.7"
   CORE_REF: ${{ inputs.core-ref }}
 
 jobs:

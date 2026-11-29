@@ -30,7 +30,7 @@ with `diagnose`), shows the two files it will write, and writes them when you sa
   schedule and permissions:
 
 ```yaml
-name: dawnfix
+name: Dawnfix
 on:
   schedule: [{ cron: "17 * * * *" }] # the `schedule` of .dawnfix.yml
   workflow_dispatch: { inputs: { baseline: { type: boolean }, dry_run: { type: boolean } } }

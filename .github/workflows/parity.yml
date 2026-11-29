@@ -8,7 +8,7 @@
 #
 # Call it from .github/workflows/dawnfix-parity.yml in your repo (prompts/parity-ci.md):
 #
-#   name: dawnfix-parity
+#   name: Dawnfix Parity
 #   on:
 #     schedule: [{ cron: "41 5 * * 1" }]   # Mondays, before the 06:30 UTC digest
 #     push: { branches: [main], paths: [".parity.yml", "infra/**", "**/*.tf"] }
@@ -51,7 +51,7 @@
 #     (read from stdin, never argv), X-Dawnfix-Repo and X-Dawnfix-Run: the weekly email and
 #     the status page link back to this run, where the names are.
 
-name: dawnfix-parity
+name: Dawnfix Parity
 
 on:
   workflow_call:
@@ -104,7 +104,7 @@ permissions: {}
 # This release of github.com/dawnfix/dawnfix: the job installs dawnfix==DAWNFIX_VERSION (core
 # and parity) from PyPI. CORE_REF is the fallback: a tag or commit SHA to install from git.
 env:
-  DAWNFIX_VERSION: "0.5.6"
+  DAWNFIX_VERSION: "0.5.7"
   CORE_REF: ${{ inputs.core-ref }}
 
 jobs:
