@@ -15,9 +15,12 @@ Config: `.dawnfix.yml`. Read `phi_mode` and `report.issues`.
 
 ## What you can do
 
-- Your tools are exactly `Read Glob Grep Write`. No shell, no git, no gh, no network.
+- Your tools are exactly `Read Glob Grep`, and `Write` under `.dawnfix-run/out/` only. No
+  shell, no git, no gh, no network.
 - Write only under `.dawnfix-run/out/`: `result.json` and one `<fingerprint>.md` per issue.
-  The workflow's "File issues" step files them; anything else you write is ignored.
+  The workflow's "File issues" step files them; any other write is refused.
+- Without `result.json` nothing is filed and the job fails. If writing it is refused, say so
+  in your last message and stop; do not try another path.
 
 ## Rules that never bend
 

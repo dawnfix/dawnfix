@@ -180,8 +180,10 @@ def plan_fix(checkout: Path, artifact: Path, findings: dict, base_sha: str, auto
     plan, failed = [], False
     result = load_result(artifact / "run")
     if result is None:
-        say("warning: the fix run wrote no result.json; nothing published")
-        return plan, failed
+        # A failure, not a quiet success: the state is saved only after a successful publish,
+        # so the next tick reports these findings again.
+        say("error: the fix run wrote no result.json; nothing published")
+        return plan, True
     if patch is None:
         patch_file = artifact / "agent.patch"
         patch = patch_file.read_bytes() if patch_file.is_file() and not patch_file.is_symlink() else b""
@@ -365,8 +367,8 @@ def publish_diagnose(artifact: Path, findings: dict, host: HostAdapter, issues: 
     """The diagnose job's "File issues" step: issues only, never git, never a pull request."""
     result = load_result(artifact / "run")
     if result is None:
-        say("warning: the diagnose run wrote no result.json; nothing filed")
-        return 0, False
+        say("error: the diagnose run wrote no result.json; nothing filed")
+        return 0, True
     if issues not in cfg.HOST_ISSUES:
         say(f"report.issues is {issues}; the diagnose stage files repo host issues only, nothing filed")
         return 0, False

@@ -16,8 +16,9 @@ Config: `.dawnfix.yml`. Read `autonomy`, `phi_mode`, `report.issues`, `test.comm
 
 ## What you can do
 
-- Your tools are exactly `Read Glob Grep Edit Write` and the test command given below, with
-  arguments. No git, no gh, no network. Do not try other commands; they are denied.
+- Your tools are exactly `Read Glob Grep`, `Edit` and `Write` inside the checkout, and the
+  test command given below, with arguments. No git, no gh, no network. Do not try other
+  commands or paths outside the checkout; they are denied.
 - You never commit, push, branch or open anything. Leave the test and the fix as edits in the
   working tree and describe them in `result.json` (step 9). The workflow's publish job
   commits the test files, then the fix files, pushes `dawnfix/<fp>` and opens the draft PR or

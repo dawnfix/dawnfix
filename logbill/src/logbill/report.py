@@ -11,7 +11,7 @@ MAX_SUGGESTIONS = 15
 MAX_GROUPS = 25
 MAX_PATTERNS = 20
 
-# The document style (green Tech-Azur), the same sheet as the site's docs and sample pages:
+# The document style (green house style), the same sheet as the site's docs and sample pages:
 # doc_style.css is a copy of the site's, kept identical by a test there. Then the few rules
 # only this report needs.
 DOC_STYLE = (Path(__file__).resolve().parent / "doc_style.css").read_text(encoding="utf-8")

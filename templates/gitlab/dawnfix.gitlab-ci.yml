@@ -39,7 +39,7 @@
 # only when DAWNFIX_RUN is "true", so your other pipelines are untouched.
 
 variables:
-  DAWNFIX_VERSION: "0.5.7"
+  DAWNFIX_VERSION: "0.5.8"
   DAWNFIX_PIP_SPEC: ""          # default dawnfix==$DAWNFIX_VERSION (a wheel URL for a test build)
   DAWNFIX_AUTONOMY: ""          # overrides .dawnfix.yml: diagnose | plan | draft-pr
   DAWNFIX_AI_MODEL: ""          # default sonnet
@@ -68,10 +68,13 @@ dawnfix-read:
   id_tokens:
     GITLAB_OIDC_TOKEN:
       aud: $CI_SERVER_URL
+  # The state is only read here. The new state goes to the publish job as an artifact, which
+  # saves it once the agent's findings were published, so a failed agent or publish leaves
+  # them unknown and the next pipeline reports them again.
   cache:
     key: dawnfix-state-$CI_DEFAULT_BRANCH
     paths: [.dawnfix-state/]
-    policy: pull-push
+    policy: pull
   script:
     - '[ -z "$DAWNFIX_GCP_WIF_PROVIDER" ] || export DAWNFIX_PIP_EXTRA="[gcp]"'
     - *dawnfix-install
@@ -92,13 +95,15 @@ dawnfix-read:
       [ "$DAWNFIX_BASELINE" != "true" ] || set -- "$@" --baseline
       [ "$DAWNFIX_DRY_RUN" != "true" ] || set -- "$@" --dry-run
       dawnfix run read "$@"
+      mkdir -p .dawnfix-out/state
+      [ ! -f .dawnfix-state/state.json ] || cp .dawnfix-state/state.json .dawnfix-out/state/state.json
       # The commit's files for the agent job, without .git (the runner's clone config carries
       # its credentials): the agent job gets no git metadata and no token from here.
       mkdir -p .dawnfix-out/source
       tar -C "$CI_PROJECT_DIR" --exclude=.git --exclude=./.dawnfix-out --exclude=./.dawnfix-state \
         -cf .dawnfix-out/source/source.tar .
   artifacts:
-    paths: [.dawnfix-out/read/, .dawnfix-out/source/]
+    paths: [.dawnfix-out/read/, .dawnfix-out/source/, .dawnfix-out/state/]
     expire_in: 3 days
 
 dawnfix-agent:
@@ -146,6 +151,11 @@ dawnfix-publish:
   stage: test
   needs: [dawnfix-read, dawnfix-agent]
   environment: { name: dawnfix-publish, action: prepare }
+  # The read job's state, saved only when this job succeeds (GitLab saves a cache on success).
+  cache:
+    key: dawnfix-state-$CI_DEFAULT_BRANCH
+    paths: [.dawnfix-state/]
+    policy: push
   variables:
     # The runner's own clone carries its credential settings (include.path, credential.*),
     # which publish refuses to push from. The job fetches the pipeline's commit itself into
@@ -153,7 +163,8 @@ dawnfix-publish:
     GIT_STRATEGY: none
   script:
     - |
-      mkdir -p .dawnfix-out/publish
+      mkdir -p .dawnfix-out/publish .dawnfix-state
+      [ ! -f .dawnfix-out/state/state.json ] || cp .dawnfix-out/state/state.json .dawnfix-state/state.json
       if [ ! -f .dawnfix-out/agent/meta.json ]; then echo "dawnfix: nothing to publish"; exit 0; fi
       export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates >/dev/null
       # A fresh checkout of the pipeline's commit; the artifact's files are checked from scratch.

@@ -1,7 +1,7 @@
 // One self-contained HTML file: inline CSS and a few lines of inline JS for the severity
 // filter, no external fonts, scripts or images. Light and dark follow the system; cards
 // stack on a phone. Every value from Cloudflare or a config file is escaped. The look is the
-// document style (green Tech-Azur) the Dawnfix site's docs and sample pages use: DOC_STYLE,
+// document style (green house style) the Dawnfix site's docs and sample pages use: DOC_STYLE,
 // plus the few rules only this report needs.
 
 import { BRAND } from '../brand.js';
