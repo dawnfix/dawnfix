@@ -6,8 +6,9 @@
 # One custom pipeline, `dawnfix`, run by a schedule (Repository settings > Pipelines > Schedules:
 # branch = your main branch, pipeline = custom: dawnfix). It never runs on a push.
 # Four steps, each a fresh container holding one secret at most:
-#   dawnfix read     the cloud OIDC token (oidc: true), read-only; writes the findings and a
-#                    tokenless archive of the commit (no .git) for the agent step
+#   dawnfix read     the cloud OIDC token (oidc: true; deployment dawnfix-read, no secret: the
+#                    cloud role trusts only that environment), read-only; writes the findings
+#                    and a tokenless archive of the commit (no .git) for the agent step
 #   dawnfix agent    the AI key only (deployment dawnfix-agent); runs Claude Code. No clone, no git,
 #                    no repo token: its only output is the changed files and the issue bodies, as data
 #   dawnfix publish  the repo token only (deployment dawnfix-publish); a fresh clone that checks
@@ -22,6 +23,10 @@
 # the one environment whose step uses it, so no other step ever holds it. Never put a secret in
 # repository or workspace variables: those reach every step (the agent step unsets anything named
 # like a secret and refuses to run if one is left).
+#   (none)                   environment dawnfix-read (type Test)           the cloud role trusts only this
+#                            environment: restrict it to your main branch (Deployment permissions,
+#                            Bitbucket Premium); without that, anyone with write access can run a
+#                            branch pipeline in it
 #   DAWNFIX_AI_API_KEY       environment dawnfix-agent (type Test)          your AI API key (Claude today)
 #   DAWNFIX_HOST_TOKEN       environment dawnfix-publish (type Staging)     a repository access token:
 #                            scopes repository:write, pullrequest:write, pipeline:write (the cache);
@@ -37,8 +42,8 @@
 # cannot start in Bitbucket Cloud's step containers: the agent step refuses to run them there. Use
 # diagnose mode on Bitbucket Cloud, or run the agent step on a self-hosted runner where bwrap can
 # create user and network namespaces.
-# The environment types keep Bitbucket's order (Test, then Staging, then Production). Every run
-# records a deployment in each of the three environments: that is how Bitbucket scopes a secret to
+# The environment types keep Bitbucket's order (Test, Test, Staging, Production). Every run
+# records a deployment in each of the four environments: that is how Bitbucket scopes a secret to
 # one step. Issues: only when the repository's issue tracker is on; with it off, the text Dawnfix
 # would file goes to the publish step's log and its artifact.
 
@@ -49,12 +54,14 @@ definitions:
     - step: &dawnfix-read
         name: dawnfix read
         image: python:3.12-slim-trixie@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
+        # The cloud role trusts only steps in this environment (its OIDC subject names it).
+        deployment: dawnfix-read
         oidc: true
         max-time: 20
         caches: [dawnfix-state]
         script:
           - &dawnfix-install |
-            export DAWNFIX_VERSION="0.6.0"
+            export DAWNFIX_VERSION="0.6.1"
             [ -z "$DAWNFIX_GCP_WIF_PROVIDER" ] || DAWNFIX_PIP_EXTRA="[gcp]"
             # DAWNFIX_PIP_SPEC (optional): another pip spec, read from this step's checkout (e.g. a test wheel).
             python3 -m venv /opt/dawnfix

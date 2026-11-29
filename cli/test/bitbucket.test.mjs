@@ -50,10 +50,13 @@ test('the next steps: UUIDs, cloud trust, Pipelines, environments, secured deplo
   const r = run(INIT, { cwd: bitbucketRepo() });
   assert.equal(r.code, 0, r.err);
   const o = r.out;
+  // The role trusts only the read step's deployment environment; restricting it is Premium.
+  assert.match(o, /dawnfix-read {5}type Test/);
+  assert.match(o, /Restrict dawnfix-read to main \(Deployment permissions, Bitbucket Premium\)/);
   assert.match(o, /Repository settings > Pipelines > OpenID Connect/);
   assert.match(o, /GET https:\/\/api\.bitbucket\.org\/2\.0\/repositories\/acme\/shop-api/);
   assert.match(o, new RegExp(esc(`curl -fsSLO https://raw.githubusercontent.com/dawnfix/dawnfix/v${VERSION}/infra/aws/dawnfix-read-role-bitbucket.yaml`)));
-  assert.match(o, /--parameter-overrides Workspace=acme WorkspaceUuid=<workspace UUID, no braces> \\\n\s+RepositoryUuid='\{<repository UUID>\}' CreateOIDCProvider=true RoleName=dawnfix-read-shop-api LogGroupPrefix='api-prod\*' ReadAlarms=false\n/);
+  assert.match(o, /--parameter-overrides Workspace=acme WorkspaceUuid=<workspace UUID, no braces> \\\n\s+RepositoryUuid='\{<repository UUID>\}' EnvironmentUuid='\{<dawnfix-read UUID>\}' CreateOIDCProvider=true RoleName=dawnfix-read-shop-api LogGroupPrefix='api-prod\*' ReadAlarms=false\n/);
   assert.match(o, /DAWNFIX_AWS_REGION = us-east-1\n/);
   // the verify command, like the GitHub steps print it (ReadAlarms=false: --no-alarms)
   assert.match(o, /pip install --no-cache-dir boto3\n/);

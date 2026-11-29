@@ -87,17 +87,23 @@ Bitbucket repository (Bitbucket Pipelines OIDC, `oidc: true` on the step).
 aws cloudformation deploy --template-file dawnfix-read-role-bitbucket.yaml \
   --stack-name dawnfix-read-my-app --capabilities CAPABILITY_NAMED_IAM \
   --parameter-overrides Workspace=my-workspace WorkspaceUuid=<uuid, no braces> \
-    RepositoryUuid='{<uuid>}' CreateOIDCProvider=true RoleName=dawnfix-read-my-app LogGroupPrefix='*'
+    RepositoryUuid='{<uuid>}' EnvironmentUuid='{<dawnfix-read uuid>}' \
+    CreateOIDCProvider=true RoleName=dawnfix-read-my-app LogGroupPrefix='*'
 ```
 
 - Issuer `https://api.bitbucket.org/2.0/workspaces/<workspace>/pipelines-config/identity/oidc`
   (one provider per workspace per account), audience `ari:cloud:bitbucket::workspace/<uuid>`;
   both are shown in Repository settings > Pipelines > OpenID Connect.
-- Trust: `aud` equals that audience and `sub` is like `{<repository uuid>}:*`. Bitbucket's `sub`
-  holds no branch, and IAM can only condition on `aud` and `sub` here, so every pipeline of the
-  repository can assume the role (anyone with write access can run one). Tighter: give the read
-  step a deployment environment and set `EnvironmentUuid`; `sub` must then be
-  `{<repository uuid>}:{<environment uuid>}:*`.
+- Trust: `aud` equals that audience and `sub` is like `{<repository uuid>}:{<environment uuid>}:*`,
+  the deployment environment `dawnfix-read` the template's read step runs in. `EnvironmentUuid`
+  is required (since 0.6.1): Bitbucket's `sub` holds no branch, and IAM can only condition on
+  `aud` and `sub` here, so a repository-wide `{<repository uuid>}:*` would let any branch's or
+  pull request's pipeline assume the role; `verify_readonly.py` refuses that form. Restrict
+  `dawnfix-read` to your main branch (Deployment permissions, Bitbucket Premium); without it,
+  anyone with write access can run a branch pipeline in the environment.
+- Upgrading from 0.6.0 or earlier: create the deployment environment `dawnfix-read` (any type
+  Test), update the stack with `EnvironmentUuid='{<its uuid>}'`, and take the 0.6.1 template
+  (its read step declares `deployment: dawnfix-read`).
 - The policy is the GitHub role's, unchanged. `RoleArn` goes in the repository variable
   `DAWNFIX_AWS_ROLE_ARN` (not secret).
 

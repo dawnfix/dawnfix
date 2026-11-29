@@ -47,7 +47,7 @@ dawnfix-flare:
   timeout: 15m
   environment: { name: dawnfix-flare, action: prepare }
   variables:
-    DAWNFIX_VERSION: "0.6.0"
+    DAWNFIX_VERSION: "0.6.1"
     npm_config_ignore_scripts: "true"
     npm_config_update_notifier: "false"
     npm_config_fund: "false"
@@ -103,7 +103,7 @@ dawnfix-flare-report:
   allow_failure: true
   timeout: 10m
   variables:
-    DAWNFIX_VERSION: "0.6.0"
+    DAWNFIX_VERSION: "0.6.1"
   script:
     # Without DAWNFIX_ENTERPRISE_KEY: one line, nothing sent. Only after an audit that finished.
     - |

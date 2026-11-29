@@ -4,12 +4,15 @@ Description: >-
   step read CloudWatch Logs, alarms, metrics and load balancer health through Bitbucket OIDC
   (oidc: true). No write actions, no long-lived keys.
 
-# The trust, honestly: Bitbucket's OIDC token names no branch in `sub`
-# ({repository uuid}[:{environment uuid}]:{step uuid}), and IAM conditions on a custom OIDC
-# provider can use only aud and sub. So this role trusts every pipeline of the repository, and
-# anyone with write access to it can run one. For a tighter trust, give the read step a
-# deployment environment and set EnvironmentUuid: only steps in that environment can then assume
-# the role. The condition keys name the per-workspace issuer, so the trust policy is a JSON
+# The trust: Bitbucket's OIDC token names no branch in `sub` ({repository uuid}[:{environment
+# uuid}]:{step uuid}), and IAM conditions on a custom OIDC provider can use only aud and sub. So
+# the role trusts ONE deployment environment, dawnfix-read (the template's read step runs in it):
+# EnvironmentUuid is required, and a repository-wide trust ({repository uuid}:*) is not offered,
+# because any pipeline of the repository, a branch's or a pull request's included, could then
+# assume it (since 0.6.1). Restrict dawnfix-read to your main branch (Repository settings >
+# Deployments > dawnfix-read > Deployment permissions, a Bitbucket Premium setting). Without it
+# (Free and Standard plans), anyone with write access can run a branch pipeline in that
+# environment. The condition keys name the per-workspace issuer, so the trust policy is a JSON
 # string built with Fn::Sub.
 
 Metadata:
@@ -39,11 +42,12 @@ Parameters:
     AllowedPattern: "^\\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\}$"
   EnvironmentUuid:
     Type: String
-    Default: ""
     Description: >-
-      Optional: a deployment environment UUID with its braces. When set, only steps in that
-      deployment environment may assume the role.
-    AllowedPattern: "^(\\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\})?$"
+      Required: the UUID, with its braces, of the deployment environment dawnfix-read (Repository
+      settings > Deployments). Only steps in that environment may assume the role; restrict the
+      environment to the main branch (Deployment permissions).
+    AllowedPattern: "^\\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\}$"
+    ConstraintDescription: "the environment UUID with its braces, {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}"
   CreateOIDCProvider:
     Type: String
     Default: "true"
@@ -129,7 +133,6 @@ Rules:
 
 Conditions:
   CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
-  AnyEnvironment: !Equals [!Ref EnvironmentUuid, ""]
   HasAlarmPrefix: !Not [!Equals [!Ref AlarmNamePrefix, ""]]
   ReadsAlarms: !Equals [!Ref ReadAlarms, "true"]
   HasLogGroupPrefix2: !Not [!Equals [!Ref LogGroupPrefix2, ""]]
@@ -167,7 +170,7 @@ Resources:
             }]
           }
         - ProviderArn: !If [CreateProvider, !Ref BitbucketOIDCProvider, !Ref ExistingOIDCProviderArn]
-          SubPattern: !If [AnyEnvironment, !Sub "${RepositoryUuid}:*", !Sub "${RepositoryUuid}:${EnvironmentUuid}:*"]
+          SubPattern: !Sub "${RepositoryUuid}:${EnvironmentUuid}:*"
       Policies:
         - PolicyName: dawnfix-read-only
           PolicyDocument:

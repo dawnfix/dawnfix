@@ -169,8 +169,8 @@ def test_other_issuers_are_still_refused_and_receipt_stays_github_only(capsys):
 def test_bitbucket_uuid_patterns_match_the_main_read_role():
     a = cfn_yaml.load(BITBUCKET)["Parameters"]
     b = cfn_yaml.load(ROOT / "infra" / "aws" / "dawnfix-read-role-bitbucket.yaml")["Parameters"]
-    for k in ("Workspace", "WorkspaceUuid", "RepositoryUuid"):
+    for k in ("Workspace", "WorkspaceUuid", "RepositoryUuid", "EnvironmentUuid"):
         assert a[k]["AllowedPattern"] == b[k]["AllowedPattern"], k
-    # Parity's is the main read role's, without its empty (repository-wide) choice.
-    assert b["EnvironmentUuid"]["AllowedPattern"] == a["EnvironmentUuid"]["AllowedPattern"].replace("^\\{", "^(\\{").replace("}$", "})?$")
+    # Both require the environment (no default, no repository-wide fallback).
+    assert "Default" not in a["EnvironmentUuid"] and "Default" not in b["EnvironmentUuid"]
     assert re.fullmatch(a["RepositoryUuid"]["AllowedPattern"], REPO)
