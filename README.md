@@ -154,7 +154,7 @@ Hardening:
    | Variable | Environment scope | What |
    |---|---|---|
    | `DAWNFIX_AI_API_KEY` | `dawnfix-agent` | your AI API key (Claude today) |
-   | `DAWNFIX_HOST_TOKEN` | `dawnfix-publish` | a project access token: role Developer, scopes `api` and `write_repository` |
+   | `DAWNFIX_HOST_TOKEN` | `dawnfix-publish` | a project access token named Dawnfix (its bot user opens the merge requests): role Developer, scopes `api` and `write_repository` |
    | `DAWNFIX_ENTERPRISE_KEY` | `dawnfix-report` | optional, Enterprise only |
 
    Not secret: `DAWNFIX_AWS_ROLE_ARN` and `DAWNFIX_AWS_REGION`, or `DAWNFIX_GCP_WIF_PROVIDER`.
@@ -211,7 +211,7 @@ curl -sS -X POST -H "Authorization: Bearer $BITBUCKET_TOKEN" -H 'Content-Type: a
 Or in Repository settings > Branch restrictions > Add: pattern `*`, write access only for that
 account. `npx dawnfix doctor` fails without it (with `BITBUCKET_TOKEN` set, it checks it).
 
-Tags: Bitbucket Cloud cannot restrict who pushes tags (a push restriction on refs/tags/* did not stop one). A tag pushed through the git proxy can carry a new commit whose bitbucket-pipelines.yml runs a tag pipeline with your deployment secrets. In diagnose mode the agent runs no command, so it cannot push anything. That is why Bitbucket Cloud is diagnose only.
+Tags: Bitbucket Cloud cannot restrict who pushes tags. A tag pushed through the git proxy can carry a new commit whose bitbucket-pipelines.yml runs a tag pipeline with your deployment secrets. In diagnose mode the agent runs no command, so it cannot push anything. That is why Bitbucket Cloud is diagnose only.
 
 Dawnfix runs as a custom pipeline, `dawnfix`, with four steps. Each step is a fresh container
 that holds one secret at most:
@@ -251,7 +251,7 @@ Hardening:
    | Variable | Environment | Type | What |
    |---|---|---|---|
    | `DAWNFIX_AI_API_KEY` | `dawnfix-agent` | Test | your AI API key (Claude today) |
-   | `DAWNFIX_HOST_TOKEN` | `dawnfix-publish` | Staging | a repository access token: repository write, pull requests write, pipelines write; or an Atlassian API token with `DAWNFIX_BITBUCKET_EMAIL` |
+   | `DAWNFIX_HOST_TOKEN` | `dawnfix-publish` | Staging | a repository access token named Dawnfix (its bot user opens the pull requests): repository write, pull requests write, pipelines write; or an Atlassian API token with `DAWNFIX_BITBUCKET_EMAIL` |
    | `DAWNFIX_ENTERPRISE_KEY` | `dawnfix-report` | Production | optional, Enterprise only |
 
    Never put a secret in repository or workspace variables: those reach every step. Not
@@ -307,13 +307,13 @@ command. [prompts/ci/](prompts/ci/) holds the instructions the workflow gives it
 | [templates/](templates/) | `.dawnfix.yml` and the copy-it-yourself workflows: `dawnfix.yml`, and the optional `dawnfix-parity.yml`, `dawnfix-flare.yml`, `dawnfix-receipt.yml` |
 | [infra/](infra/aws/README.md) | the read-only AWS role (CloudFormation), its verifier, the GCP Workload Identity script |
 | [prompts/](prompts/README.md) | copy-paste prompts for coding agents, and the CI agent's instructions |
-| [logbill/](logbill/README.md) | Dawnfix Logbill: read-only CloudWatch Logs bill X-ray that runs on your machine |
-| [parity/](parity/README.md) | Dawnfix Parity: read-only config drift between AWS environments and a secret inventory; names and metadata only |
-| [flare/](flare/README.md) | Dawnfix Flare: read-only audit of Cloudflare accounts and Workers and your wrangler files; one bundled file, `node flare/dist/cli.js` |
-| [sweeper/](sweeper/README.md) | Dawnfix Sweeper: what an AWS migration left behind, priced per month, with a teardown plan; never deletes |
-| [leastpriv/](leastpriv/README.md) | Dawnfix Leastpriv: least-privilege trim of one IAM role from last-accessed data, as a PR body and diffs; never changes IAM |
-| [receipt/](receipt/README.md) | Dawnfix Receipt: a comment on every production deploy with what it did to the AWS bill |
-| [fleet/](fleet/README.md) | Dawnfix Fleet: a read-only collector for agencies that look after many client accounts |
+| [logbill/](logbill/README.md) | Dawnfix Logbill: read-only CloudWatch Logs bill X-ray that runs on your machine. Google Cloud Logging: coming soon |
+| [parity/](parity/README.md) | Dawnfix Parity: read-only config drift between AWS environments and a secret inventory; names and metadata only. Google Cloud, GitLab CI and Bitbucket Pipelines: coming soon |
+| [flare/](flare/README.md) | Dawnfix Flare: read-only audit of Cloudflare accounts and Workers and your wrangler files; one bundled file, `node flare/dist/cli.js`. In CI on GitLab and Bitbucket: coming soon |
+| [sweeper/](sweeper/README.md) | Dawnfix Sweeper: what an AWS migration left behind, priced per month, with a teardown plan; never deletes. Google Cloud: coming soon |
+| [leastpriv/](leastpriv/README.md) | Dawnfix Leastpriv: least-privilege trim of one IAM role from last-accessed data, as a PR body and diffs; never changes IAM. Google Cloud IAM: coming soon |
+| [receipt/](receipt/README.md) | Dawnfix Receipt: a comment on every production deploy with what it did to the AWS bill. Google Cloud Billing, GitLab CI and Bitbucket Pipelines: coming soon |
+| [fleet/](fleet/README.md) | Dawnfix Fleet: a read-only collector for agencies that look after many client accounts. Google Cloud, GitLab CI and Bitbucket Pipelines: coming soon |
 | [hosted/](hosted/README.md) | a helper for Dawnfix Enterprise, the hosted part (below) |
 
 Also [cli/](cli/README.md), the npm package `dawnfix` (`init`, `doctor`, `flare`), and

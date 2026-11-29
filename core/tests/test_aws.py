@@ -127,8 +127,8 @@ def test_alarm_prefix_narrows_the_call_and_the_result(session):
     clients, stubs = stubbed(session, "cloudwatch")
     stubs["cloudwatch"].add_response(
         "describe_alarms",
-        {"MetricAlarms": [{"AlarmName": "qc-api-5xx", "StateUpdatedTimestamp": NOW},
+        {"MetricAlarms": [{"AlarmName": "staging-api-5xx", "StateUpdatedTimestamp": NOW},
                           {"AlarmName": "prod-api-5xx", "StateUpdatedTimestamp": NOW}]},
-        {"StateValue": "ALARM", "AlarmTypes": ["MetricAlarm", "CompositeAlarm"], "AlarmNamePrefix": "qc-"})
-    evs = src(clients, alarms=True, alarm_prefix="qc-").events(WINDOW)
-    assert [e.alarm for e in evs] == ["qc-api-5xx"]
+        {"StateValue": "ALARM", "AlarmTypes": ["MetricAlarm", "CompositeAlarm"], "AlarmNamePrefix": "staging-"})
+    evs = src(clients, alarms=True, alarm_prefix="staging-").events(WINDOW)
+    assert [e.alarm for e in evs] == ["staging-api-5xx"]

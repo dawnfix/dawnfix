@@ -17,7 +17,7 @@ export const JOBS = ['dawnfix-read', 'dawnfix-agent', 'dawnfix-publish', 'dawnfi
 /** Secret CI/CD variables: each masked, protected and scoped to the one environment that uses it. */
 export const SECRETS = [
   ['DAWNFIX_AI_API_KEY', 'dawnfix-agent', 'your AI API key (Claude today)'],
-  ['DAWNFIX_HOST_TOKEN', 'dawnfix-publish', 'a project access token: role Developer, scopes api and write_repository'],
+  ['DAWNFIX_HOST_TOKEN', 'dawnfix-publish', 'a project access token named Dawnfix (its bot user opens the merge requests): role Developer, scopes api and write_repository'],
   ['DAWNFIX_ENTERPRISE_KEY', 'dawnfix-report', 'optional, Enterprise only'],
 ];
 
@@ -86,10 +86,10 @@ export function gitlabNextSteps(a, repo, { wroteCi }) {
     '   other job ever holds it. glab reads each value from stdin: `read -rs` keeps it off the screen and',
     '   out of your shell history, and the access token goes from glab to glab without being shown.',
     `   read -rs V && printf %s "$V" | ${set(ai)}; unset V   # ${ai[2]}`,
-    `   glab token create dawnfix --access-level developer --scope api --scope write_repository --duration 365d \\`,
+    `   glab token create Dawnfix --access-level developer --scope api --scope write_repository --duration 365d \\`,
     `     | tr -d '\\n' | ${set(host)}`,
-    '     # the project access token (role Developer, scopes api and write_repository). Or create it in',
-    '     # Settings > Access tokens and set it with a read -rs line like the first.',
+    '     # the project access token, named Dawnfix so its bot user shows as Dawnfix (role Developer, scopes api and write_repository). Or create it in',
+    '     # Settings > Access tokens (name: Dawnfix) and set it with a read -rs line like the first.',
     `   read -rs V && printf %s "$V" | ${set(ent)}; unset V   # ${ent[2]}`,
     `   Protected variables reach protected branches only: keep ${b} protected (the default).`,
     '   Recommended: the runner feature flag FF_GIT_URLS_WITHOUT_TOKENS, and the job token limited',

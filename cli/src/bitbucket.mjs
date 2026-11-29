@@ -15,7 +15,7 @@ export const FILE = 'bitbucket-pipelines.yml';
 export const SECRETS = [
   ['DAWNFIX_AI_API_KEY', 'dawnfix-agent', 'Test', 'your AI API key (Claude today)'],
   ['DAWNFIX_HOST_TOKEN', 'dawnfix-publish', 'Staging',
-    'a repository access token: scopes repository:write, pullrequest:write, pipeline:write'],
+    'a repository access token named Dawnfix (its bot user opens the pull requests): scopes repository:write, pullrequest:write, pipeline:write'],
   ['DAWNFIX_ENTERPRISE_KEY', 'dawnfix-report', 'Production', 'optional, Enterprise only'],
 ];
 
@@ -73,7 +73,7 @@ export function bitbucketNextSteps(a, repo, { wroteCi }) {
     `${n++}. Secrets: SECURED deployment variables, each in the one environment whose step uses it, so no other`,
     '   step ever holds it. Never put a secret in repository or workspace variables: those reach every step.',
     ...SECRETS.map(([name, env, , what]) => `   ${name.padEnd(23)} in ${env.padEnd(16)} ${what}`),
-    '   The access token: Repository settings > Security > Access tokens. Or an Atlassian API token of a user,',
+    '   The access token: Repository settings > Security > Access tokens, name it Dawnfix (its bot user shows as Dawnfix). Or an Atlassian API token of a user,',
     '   with DAWNFIX_BITBUCKET_EMAIL (that account\'s email, not secured) in dawnfix-publish beside it.',
     `${n++}. ${wroteCi ? `Commit .dawnfix.yml and ${FILE}` : `Merge the Dawnfix part into ${FILE}, commit it with .dawnfix.yml`} on a branch, open a pull request and merge it.`,
     `${n++}. The schedule (keep it equal to the schedule of .dawnfix.yml): Repository settings > Pipelines > Schedules,`,

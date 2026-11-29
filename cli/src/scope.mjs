@@ -23,8 +23,8 @@ function dedupe(stems) {
 
 /**
  * The log group patterns for the role, at most PREFIX_PARAMS.length of them. Each log group
- * is its own pattern (NAME*: the group and its streams), so /ecs/qc/api and
- * /aws/lambda/qc-billing stay two patterns instead of widening to "/*" (which, in an account
+ * is its own pattern (NAME*: the group and its streams), so /ecs/staging/api and
+ * /aws/lambda/staging-billing stay two patterns instead of widening to "/*" (which, in an account
  * shared with production, reads production too). Only past four patterns are the closest two
  * merged into their common prefix; `merges` lists each pattern that replaced two or more of the
  * given log groups ({ pattern, from: [log groups] }), and `merged` is true only when there is one.
@@ -110,7 +110,7 @@ export function sharedAccountNote(a) {
     out.push(`   ${a.logGroups.length} log groups, and the role takes at most ${PREFIX_PARAMS.length} patterns, so some were merged:`);
     for (const m of merges) out.push(`     ${m.from.join(', ')} -> ${m.pattern}`);
     out.push('   Check that no merged pattern reaches another environment\'s log groups (verify_readonly.py --outside-log-group),',
-      '   or give a wider pattern yourself (--log-group \'/ecs/qc/*\' covers every /ecs/qc/ group).');
+      '   or give a wider pattern yourself (--log-group \'/ecs/staging/*\' covers every /ecs/staging/ group).');
   }
   out.push('   Shared account (other environments, e.g. production, in the same AWS account)? The role reads');
   out.push(`   log groups matching those patterns only${a.alarms ? (a.alarmPrefix ? ', alarms named ' + a.alarmPrefix + '* only' : ', but EVERY alarm in the account (--alarm-prefix or --no-alarms)') : ', and no alarm at all (ReadAlarms=false)'}.`);

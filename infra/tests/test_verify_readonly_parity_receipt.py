@@ -61,7 +61,7 @@ def test_the_profiles_allow_exactly_what_the_templates_grant():
     ({}, "repo:example-org/example-app:ref:refs/heads/main"),
     ({"Environment": "dawnfix-parity"}, "repo:example-org/example-app:environment:dawnfix-parity"),
     ({"SubjectPrefix": IMMUTABLE}, f"{IMMUTABLE}:ref:refs/heads/main"),
-    ({"SubjectPrefix": IMMUTABLE, "Environment": "qc"}, f"{IMMUTABLE}:environment:qc"),
+    ({"SubjectPrefix": IMMUTABLE, "Environment": "staging"}, f"{IMMUTABLE}:environment:staging"),
 ])
 def test_the_parity_template_role_passes(template_params, sub, capsys):
     f = parity(template_params)

@@ -32,17 +32,17 @@ IAM can narrow and what it cannot:
 
 - Logs: up to four name patterns, each ending in `*`: `LogGroupPrefix` and the optional
   `LogGroupPrefix2`, `LogGroupPrefix3`, `LogGroupPrefix4`. One environment's log groups often
-  have no narrow prefix in common (`/ecs/qc/*` and `/aws/lambda/qc-*`); their common prefix
+  have no narrow prefix in common (`/ecs/staging/*` and `/aws/lambda/staging-*`); their common prefix
   `/*` would read production too, so give each family its own pattern:
 
   ```sh
-  --parameter-overrides ... LogGroupPrefix='/ecs/qc/*' LogGroupPrefix2='/aws/lambda/qc-*'
+  --parameter-overrides ... LogGroupPrefix='/ecs/staging/*' LogGroupPrefix2='/aws/lambda/staging-*'
   ```
 
   `LogGroupPrefix` alone works as before (0.5.1 stacks need no change). With an extra pattern
   set, `LogGroupPrefix` must not stay `*` (the template's `Rules` refuse it). `npx dawnfix init`
   prints one pattern per log group you name (`NAME*`), merging the closest only past four, and
-  then names what it merged into which pattern. Check the result with `verify_readonly.py --log-group <qc group>
+  then names what it merged into which pattern. Check the result with `verify_readonly.py --log-group <staging group>
   --outside-log-group <production group>`: the reads must reach the first and not the second.
 - Alarms off (recommended in a shared account): `alarms: false` in `.dawnfix.yml`
   (`init --no-alarms`) and `ReadAlarms=false` here. The role then gets no
@@ -145,12 +145,12 @@ the role's) before it accepts a role, including roles the customer made by hand:
 
 ```sh
 python infra/aws/verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-read-my-app \
-  --log-group my-api-prod --region us-east-1 [--alarm-prefix qc- | --no-alarms] \
+  --log-group my-api-prod --region us-east-1 [--alarm-prefix staging- | --no-alarms] \
   [--outside-log-group other-env-api] [--aws-profile admin] [--json]
 ```
 
 Alarms are checked against the scope the role was deployed with. The simulator compares
-resources literally, so a `DescribeAlarms` grant on `arn:...:alarm:qc-*` is denied "on `*`";
+resources literally, so a `DescribeAlarms` grant on `arn:...:alarm:staging-*` is denied "on `*`";
 0.5.3 refused such a role ("required read actions denied: cloudwatch:DescribeAlarms on *").
 Since 0.5.4:
 

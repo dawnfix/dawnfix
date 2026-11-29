@@ -114,15 +114,15 @@ def test_template_role_passes(capsys):
 
 
 def test_outside_log_groups_must_be_denied(capsys):
-    # A QC role in an account shared with production: QC's groups readable, production's not.
-    qc, prod = ["/ecs/qc/api", "/aws/lambda/qc-billing"], ["/ecs/prod/api", "/aws/lambda/prod-billing"]
-    f = FakeIam(log_groups=qc, outside=prod)
-    args = [ROLE] + [x for g in qc for x in ("--log-group", g)] + [x for g in prod for x in ("--outside-log-group", g)]
+    # A staging role in an account shared with production: staging's groups readable, production's not.
+    staging, prod = ["/ecs/staging/api", "/aws/lambda/staging-billing"], ["/ecs/prod/api", "/aws/lambda/prod-billing"]
+    f = FakeIam(log_groups=staging, outside=prod)
+    args = [ROLE] + [x for g in staging for x in ("--log-group", g)] + [x for g in prod for x in ("--outside-log-group", g)]
     rc = vr.main(args, iam=f.client)
     f.done()
     first = capsys.readouterr().out
     assert rc == 0 and "read-only, OK" in first, first
-    f = FakeIam(log_groups=qc, outside=prod, outside_allowed={"/aws/lambda/prod-billing"})
+    f = FakeIam(log_groups=staging, outside=prod, outside_allowed={"/aws/lambda/prod-billing"})
     rc = vr.main(args + ["--json"], iam=f.client)
     f.done()
     out = json.loads(capsys.readouterr().out)

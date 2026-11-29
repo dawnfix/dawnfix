@@ -2,8 +2,8 @@
 """Verify that a Dawnfix AWS role is read-only before the workflow is allowed to use it.
 
     python verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-read \
-        [--log-group /ecs/qc/api ...] [--outside-log-group /ecs/prod/api ...] \
-        [--alarm-prefix qc- | --no-alarms] \
+        [--log-group /ecs/staging/api ...] [--outside-log-group /ecs/prod/api ...] \
+        [--alarm-prefix staging- | --no-alarms] \
         [--region us-east-1] [--aws-profile admin] [--json]
     python verify_readonly.py arn:aws:iam::123456789012:role/fleet-read --profile fleet
     python verify_readonly.py arn:aws:iam::123456789012:role/dawnfix-parity --profile parity \
@@ -34,7 +34,7 @@ Run it with the customer's own (admin) credentials, not the role's. Three checks
    against each given log group, and so must the Logs Insights reads in CROSS_SCOPE_READS
    (their results are not scoped to a log group); every action in REQUIRED_READ_ACTIONS (what
    dawnfix-core calls) must be allowed. With --outside-log-group (log groups of other
-   environments in a shared account, production next to QC), the log reads must be DENIED on
+   environments in a shared account, production next to staging), the log reads must be DENIED on
    each of those: the role's log group patterns (LogGroupPrefix, LogGroupPrefix2-4) do not
    reach them. Alarms (dawnfix profile): with --alarm-prefix PREFIX (the role's AlarmNamePrefix),
    cloudwatch:DescribeAlarms must be allowed on arn:...:alarm:PREFIX* and DENIED on "*" and on
@@ -492,7 +492,7 @@ def verify(iam, role_arn: str, log_groups=(), region: str = "us-east-1",
     if (alarm_prefix is not None or no_alarms) and not profile.alarm_scoped:
         raise UsageError(f"--alarm-prefix and --no-alarms are for the dawnfix role, not {profile.name}")
     if alarm_prefix is not None and (not alarm_prefix or any(c in alarm_prefix for c in "*?")):
-        raise UsageError("--alarm-prefix takes the AlarmNamePrefix value itself, without * (e.g. qc-)")
+        raise UsageError("--alarm-prefix takes the AlarmNamePrefix value itself, without * (e.g. staging-)")
     report = Report(role_arn)
 
     # 1. Simulation.
@@ -662,7 +662,7 @@ def main(argv=None, iam=None) -> int:
     p.add_argument("role_arn")
     p.add_argument("--log-group", action="append", default=[], help="log group to check scoped reads against (repeat)")
     p.add_argument("--outside-log-group", action="append", default=[],
-                   help="log group the role must NOT read, e.g. production's in an account shared with QC (repeat)")
+                   help="log group the role must NOT read, e.g. production's in an account shared with staging (repeat)")
     p.add_argument("--region", default="us-east-1", help="region of the log groups (default us-east-1)")
     p.add_argument("--profile", default="dawnfix", metavar="{" + ",".join(ROLE_PROFILES) + "}",
                    help="which role this is: dawnfix (error-log read role, default), fleet "

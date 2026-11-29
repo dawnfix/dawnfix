@@ -1,7 +1,7 @@
 """verify_readonly against the roles the real templates deploy, rendered with their parameters
 (cfn_yaml.deployed) and evaluated by a small IAM model: an Allow matches when an action
 pattern and a resource pattern match, literally, as iam:SimulatePrincipalPolicy compares them
-(a grant on arn:...:alarm:qc-* is implicitDeny on "*", which is how 0.5.3 refused a role
+(a grant on arn:...:alarm:staging-* is implicitDeny on "*", which is how 0.5.3 refused a role
 deployed with AlarmNamePrefix). Covers AlarmNamePrefix / --alarm-prefix, ReadAlarms=false /
 --no-alarms, and Parity's IncludeLambdaEnv / IncludeEcsEnv with --no-lambda-env / --no-ecs-env."""
 import fnmatch
@@ -88,9 +88,9 @@ def run(iam, *args, capsys):
 
 
 def test_simulation_matches_resources_literally():
-    iam = read_role(AlarmNamePrefix="qc-")
+    iam = read_role(AlarmNamePrefix="staging-")
     assert iam.decide("cloudwatch:DescribeAlarms", "*") == "implicitDeny"
-    assert iam.decide("cloudwatch:DescribeAlarms", "arn:aws:cloudwatch:eu-west-1:123456789012:alarm:qc-api-5xx") == "allowed"
+    assert iam.decide("cloudwatch:DescribeAlarms", "arn:aws:cloudwatch:eu-west-1:123456789012:alarm:staging-api-5xx") == "allowed"
     assert iam.decide("cloudwatch:DescribeAlarms", "arn:aws:cloudwatch:eu-west-1:123456789012:alarm:prod-api-5xx") == "implicitDeny"
 
 
@@ -105,37 +105,37 @@ def test_default_role_reads_every_alarm_and_passes(host, capsys):
 @pytest.mark.parametrize("host", list(TEMPLATES))
 def test_alarm_name_prefix_role_passes_without_options(host, capsys):
     # 0.5.3 refused this role: "required read actions denied: cloudwatch:DescribeAlarms on *".
-    iam = read_role(host, AlarmNamePrefix="qc-")
+    iam = read_role(host, AlarmNamePrefix="staging-")
     rc, out = run(iam, "--region", "eu-west-1", capsys=capsys)
     assert rc == 0 and out["ok"], out
     assert out["denied_required"] == [] and out["outside_reads"] == []
-    assert out["alarm_scope"] == "prefix:qc-"
+    assert out["alarm_scope"] == "prefix:staging-"
     # Read from the policy, checked inside the prefix and outside it.
-    assert ("cloudwatch:DescribeAlarms", "arn:aws:cloudwatch:eu-west-1:123456789012:alarm:qc-dawnfix-verify-probe") in iam.simulated
+    assert ("cloudwatch:DescribeAlarms", "arn:aws:cloudwatch:eu-west-1:123456789012:alarm:staging-dawnfix-verify-probe") in iam.simulated
     assert ("cloudwatch:DescribeAlarms",
             "arn:aws:cloudwatch:eu-west-1:123456789012:alarm:dawnfix-verify-outside-alarm-prefix") in iam.simulated
 
 
 def test_alarm_prefix_option_requires_the_scope(capsys):
-    rc, out = run(read_role(AlarmNamePrefix="qc-"), "--alarm-prefix", "qc-", capsys=capsys)
-    assert rc == 0 and out["ok"] and out["alarm_scope"] == "prefix:qc-", out
-    text_rc = vr.main([ROLE, "--alarm-prefix", "qc-"], iam=read_role(AlarmNamePrefix="qc-"))
+    rc, out = run(read_role(AlarmNamePrefix="staging-"), "--alarm-prefix", "staging-", capsys=capsys)
+    assert rc == 0 and out["ok"] and out["alarm_scope"] == "prefix:staging-", out
+    text_rc = vr.main([ROLE, "--alarm-prefix", "staging-"], iam=read_role(AlarmNamePrefix="staging-"))
     text = capsys.readouterr().out
-    assert text_rc == 0 and "alarms: only those named qc-* (AlarmNamePrefix)" in text
+    assert text_rc == 0 and "alarms: only those named staging-* (AlarmNamePrefix)" in text
 
 
 def test_alarm_prefix_option_refuses_an_unscoped_role(capsys):
-    # Deployed without AlarmNamePrefix: it reads alarms outside qc- too.
-    rc, out = run(read_role(), "--alarm-prefix", "qc-", capsys=capsys)
+    # Deployed without AlarmNamePrefix: it reads alarms outside staging- too.
+    rc, out = run(read_role(), "--alarm-prefix", "staging-", capsys=capsys)
     assert rc == 1 and not out["ok"]
     assert out["outside_reads"] == [
-        "cloudwatch:DescribeAlarms granted on * (inline:dawnfix-read-only): wider than, or other than, alarms named qc-*",
-        "cloudwatch:DescribeAlarms on * (outside qc-*)",
-        "cloudwatch:DescribeAlarms on alarm dawnfix-verify-outside-alarm-prefix (outside qc-*)"]
+        "cloudwatch:DescribeAlarms granted on * (inline:dawnfix-read-only): wider than, or other than, alarms named staging-*",
+        "cloudwatch:DescribeAlarms on * (outside staging-*)",
+        "cloudwatch:DescribeAlarms on alarm dawnfix-verify-outside-alarm-prefix (outside staging-*)"]
 
 
 def test_alarm_prefix_option_refuses_another_prefix(capsys):
-    rc, out = run(read_role(AlarmNamePrefix="qc-"), "--alarm-prefix", "prod-", capsys=capsys)
+    rc, out = run(read_role(AlarmNamePrefix="staging-"), "--alarm-prefix", "prod-", capsys=capsys)
     assert rc == 1
     assert out["denied_required"] == ["cloudwatch:DescribeAlarms on alarms named prod-* (is the role's AlarmNamePrefix 'prod-'?)"]
 
@@ -170,10 +170,10 @@ def test_no_alarms_refuses_a_role_that_still_reads_every_alarm(capsys):
 
 def test_no_alarms_refuses_a_prefix_scoped_role(capsys):
     # Denied on "*", but the policy's prefix is probed too.
-    iam = read_role(AlarmNamePrefix="qc-")
+    iam = read_role(AlarmNamePrefix="staging-")
     rc, out = run(iam, "--no-alarms", capsys=capsys)
     assert rc == 1 and out["alarm_scope"] == "*"
-    assert any("alarm:qc-dawnfix-verify-probe (--no-alarms" in w for w in out["allowed_writes"])
+    assert any("alarm:staging-dawnfix-verify-probe (--no-alarms" in w for w in out["allowed_writes"])
     probes = {r for a, r in iam.simulated if a == "cloudwatch:DescribeAlarms"}
     assert "arn:aws:cloudwatch:us-east-1:123456789012:alarm:dawnfix-verify-outside-alarm-prefix" in probes
 
@@ -188,12 +188,12 @@ def alarms_on(resource, action="cloudwatch:DescribeAlarms"):
     return {"Effect": "Allow", "Action": [action], "Resource": resource}
 
 
-QC = "arn:aws:cloudwatch:*:123456789012:alarm:qc-*"
+STAGING = "arn:aws:cloudwatch:*:123456789012:alarm:staging-*"
 PROD = "arn:aws:cloudwatch:*:123456789012:alarm:prod-*"
 
 
 @pytest.mark.parametrize("extra", [
-    alarms_on(QC, "cloudwatch:Describe*"),        # a wildcard action still grants DescribeAlarms
+    alarms_on(STAGING, "cloudwatch:Describe*"),        # a wildcard action still grants DescribeAlarms
     alarms_on(PROD, "cloudwatch:DescribeAlarms"),
 ])
 def test_no_alarms_refuses_any_grant(extra, capsys):
@@ -202,26 +202,26 @@ def test_no_alarms_refuses_any_grant(extra, capsys):
 
 
 @pytest.mark.parametrize("statements,why", [
-    ([alarms_on(QC), alarms_on("*", "cloudwatch:Describe*")], "granted on *"),   # prefix plus "*"
-    ([alarms_on(QC), alarms_on(PROD)], f"granted on {PROD}"),                     # a second prefix
-    ([alarms_on("arn:aws:cloudwatch:*:123456789012:alarm:q*")], "alarm:q*"),     # wider than qc-
-    ([alarms_on("arn:aws:cloudwatch:*:999999999999:alarm:qc-*")], "999999999999"),  # another account
+    ([alarms_on(STAGING), alarms_on("*", "cloudwatch:Describe*")], "granted on *"),   # prefix plus "*"
+    ([alarms_on(STAGING), alarms_on(PROD)], f"granted on {PROD}"),                     # a second prefix
+    ([alarms_on("arn:aws:cloudwatch:*:123456789012:alarm:q*")], "alarm:q*"),     # wider than staging-
+    ([alarms_on("arn:aws:cloudwatch:*:999999999999:alarm:staging-*")], "999999999999"),  # another account
 ])
 def test_alarm_prefix_refuses_every_other_grant(statements, why, capsys):
-    rc, out = run(custom_role(*statements), "--alarm-prefix", "qc-", capsys=capsys)
+    rc, out = run(custom_role(*statements), "--alarm-prefix", "staging-", capsys=capsys)
     assert rc == 1, out
     assert any(why in r for r in out["outside_reads"]), out["outside_reads"]
 
 
 def test_alarm_prefix_accepts_the_exact_grant_in_the_region_too(capsys):
-    rc, out = run(custom_role(alarms_on("arn:aws:cloudwatch:us-east-1:123456789012:alarm:qc-*")),
-                  "--alarm-prefix", "qc-", capsys=capsys)
+    rc, out = run(custom_role(alarms_on("arn:aws:cloudwatch:us-east-1:123456789012:alarm:staging-*")),
+                  "--alarm-prefix", "staging-", capsys=capsys)
     assert rc == 0 and out["ok"], out
 
 
 @pytest.mark.parametrize("statements", [
-    [alarms_on(QC), alarms_on(PROD)],                       # two prefixes
-    [alarms_on(QC), alarms_on("*", "cloudwatch:*")],        # a prefix plus every alarm
+    [alarms_on(STAGING), alarms_on(PROD)],                       # two prefixes
+    [alarms_on(STAGING), alarms_on("*", "cloudwatch:*")],        # a prefix plus every alarm
 ])
 def test_without_options_several_scopes_are_refused(statements, capsys):
     rc, out = run(custom_role(*statements), capsys=capsys)
@@ -229,7 +229,7 @@ def test_without_options_several_scopes_are_refused(statements, capsys):
     assert any("several scopes" in r for r in out["outside_reads"]), out
 
 
-@pytest.mark.parametrize("args", [["--alarm-prefix", "qc-", "--no-alarms"], ["--alarm-prefix", "qc-*"],
+@pytest.mark.parametrize("args", [["--alarm-prefix", "staging-", "--no-alarms"], ["--alarm-prefix", "staging-*"],
                                   ["--profile", "fleet", "--no-alarms"], ["--no-lambda-env"]])
 def test_bad_alarm_and_env_options_exit_2(args, capsys):
     assert vr.main([ROLE, *args], iam=read_role()) == 2

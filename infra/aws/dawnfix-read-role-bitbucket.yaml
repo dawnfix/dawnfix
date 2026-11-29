@@ -71,7 +71,7 @@ Parameters:
     Default: ""
     Description: >-
       Optional. A second log group name pattern ending in *, for log groups with no narrow
-      prefix in common with LogGroupPrefix (say "/aws/lambda/qc-*" next to "/ecs/qc/*"). Set
+      prefix in common with LogGroupPrefix (say "/aws/lambda/staging-*" next to "/ecs/staging/*"). Set
       LogGroupPrefix too: its default "*" allows every log group. npx dawnfix init prints the set.
     AllowedPattern: "^([A-Za-z0-9_./#-]*\\*)?$"
     ConstraintDescription: empty, or a log group name prefix ending in *
