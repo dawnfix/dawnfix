@@ -68,8 +68,10 @@ test('the next steps: cloud trust, glab secret lines (value from stdin), token, 
   assert.match(o, /printf %s "\$V" \| glab variable set DAWNFIX_AI_API_KEY --masked --protected --scope dawnfix-agent;/);
   assert.match(o, /\| glab variable set DAWNFIX_HOST_TOKEN --masked --protected --scope dawnfix-publish\n/);
   assert.match(o, /printf %s "\$V" \| glab variable set DAWNFIX_ENTERPRISE_KEY --masked --protected --scope dawnfix-report;/);
-  assert.match(o, /glab token create dawnfix --access-level developer --scope api --scope write_repository/);
+  assert.match(o, /glab token create Dawnfix --access-level developer --scope api --scope write_repository/);
   assert.match(o, /role Developer, scopes api and write_repository/);
+  assert.match(o, /a project access token named Dawnfix \(its bot user opens the merge requests\)/);
+  assert.match(o, /Settings > Access tokens \(name: Dawnfix\)/);
   assert.match(o, /glab schedule create --cron "17 \* \* \* \*" --ref main --description dawnfix --variable "DAWNFIX_RUN:true"/);
   assert.match(o, /glab ci run --branch main --variables DAWNFIX_RUN:true --variables DAWNFIX_DRY_RUN:true/);
   assert.match(o, /glab ci run --branch main --variables DAWNFIX_RUN:true --variables DAWNFIX_BASELINE:true/);

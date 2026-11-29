@@ -37,9 +37,8 @@ SCHEMA = "logbill.sample/1"
 _PUBLIC_ROW = scenario._row("GET /health 200 in <Number-1> ms", 1000, 0.1)
 
 BANNER = (
-    '<p class="callout accent" role="note"><b>Sample report.</b> Synthetic data from '
-    f"{brand.SHORT}'s test scenario: made-up log groups in the AWS documentation account id "
-    f"{SAMPLE_ACCOUNT}, not a real account. Run it on yours: {brand.PAGE_URL.split('://', 1)[1]}</p>"
+    '<p class="callout accent" role="note"><b>Sample report.</b> Example log groups in the AWS '
+    f"documentation account {SAMPLE_ACCOUNT}. Run it on yours: {brand.PAGE_URL.split('://', 1)[1]}</p>"
 )
 
 

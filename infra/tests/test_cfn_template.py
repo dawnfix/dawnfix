@@ -130,7 +130,7 @@ def test_alarm_statement_only_with_read_alarms(t):
 
 @pytest.mark.parametrize("params,resource", [
     ({}, "*"),
-    ({"AlarmNamePrefix": "qc-"}, "arn:aws:cloudwatch:*:123456789012:alarm:qc-*"),
+    ({"AlarmNamePrefix": "staging-"}, "arn:aws:cloudwatch:*:123456789012:alarm:staging-*"),
     ({"ReadAlarms": "false"}, None),
 ])
 def test_rendered_alarm_grant(params, resource):
@@ -146,8 +146,8 @@ def test_alarms_scoped_by_prefix_when_given(t):
     assert st["Resource"] == {"Fn::If": ["HasAlarmPrefix", {
         "Fn::Sub": "arn:${AWS::Partition}:cloudwatch:*:${AWS::AccountId}:alarm:${AlarmNamePrefix}*"}, "*"]}
     rx = re.compile(t["Parameters"]["AlarmNamePrefix"]["AllowedPattern"])
-    assert rx.fullmatch("") and rx.fullmatch("qc-") and rx.fullmatch("my-app/qc/")
-    assert not rx.fullmatch("qc-*") and not rx.fullmatch("a b")
+    assert rx.fullmatch("") and rx.fullmatch("staging-") and rx.fullmatch("my-app/staging/")
+    assert not rx.fullmatch("staging-*") and not rx.fullmatch("a b")
 
 
 def test_subject_prefix_accepts_the_immutable_form_only(t):
@@ -190,8 +190,8 @@ def test_extra_prefixes_are_optional_patterns_ending_in_star(t):
         p = t["Parameters"][f"LogGroupPrefix{n}"]
         assert p["Default"] == ""
         rx = re.compile(p["AllowedPattern"])
-        assert rx.fullmatch("") and rx.fullmatch("/aws/lambda/qc-*") and rx.fullmatch("/ecs/qc/*")
-        assert not rx.fullmatch("/ecs/qc/api") and not rx.fullmatch("a,b*") and not rx.fullmatch("a* b*")
+        assert rx.fullmatch("") and rx.fullmatch("/aws/lambda/staging-*") and rx.fullmatch("/ecs/staging/*")
+        assert not rx.fullmatch("/ecs/staging/api") and not rx.fullmatch("a,b*") and not rx.fullmatch("a* b*")
 
 
 def test_extra_prefixes_refuse_a_wildcard_first_prefix(t):

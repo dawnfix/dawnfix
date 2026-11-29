@@ -44,11 +44,11 @@ job is about a minute a run, ~720 a month; free on public repos); small CloudWat
    .dawnfix.yml exists, offer to edit it instead of overwriting. Ask me to confirm the test command.
 2. Ask: AWS, GCP or both. Region per AWS source, project id for GCP.
 3. AWS: read SRC/infra/aws/README.md and the Parameters of SRC/infra/aws/dawnfix-read-role.yaml.
-   Ask whether the AWS account also holds other environments (production next to QC, say). If
+   Ask whether the AWS account also holds other environments (production next to staging, say). If
    it does, tell me plainly what IAM cannot narrow: alarms without a prefix (every alarm in the
    account) and the load balancer and metric reads behind alb (account-wide). Then scope what
    can be scoped: the log groups with up to four patterns (LogGroupPrefix, and LogGroupPrefix2-4
-   when my log groups have no narrow common prefix, e.g. /ecs/qc/* and /aws/lambda/qc-*: never
+   when my log groups have no narrow common prefix, e.g. /ecs/staging/* and /aws/lambda/staging-*: never
    widen them to a prefix such as /* that also matches the other environment; init prints the
    set), and the alarms: off is the recommended choice (ReadAlarms=false on the role,
    --no-alarms for init: the role then cannot list any alarm); if I want alarms, a name prefix

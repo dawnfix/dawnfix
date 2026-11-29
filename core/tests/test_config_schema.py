@@ -53,7 +53,7 @@ def test_what_the_parser_refuses_the_schema_refuses(data, msg):
     base(rules=[{"name": "r", "conditions": ["status >= 500", "route ^= '/api'"],
                  "actions": ["ignore", {"severity": "low"}, {"notify": ["email", "issue"]}]}]),
     base(limits={"spike_factor": 2.5, "max_findings": 150}, phi_mode=True, report={"issues": "none", "digest": []}),
-    base(sources=[{"aws": {"region": "eu-central-1", "alarms": True, "alarm_prefix": "my-app-qc-"}}]),
+    base(sources=[{"aws": {"region": "eu-central-1", "alarms": True, "alarm_prefix": "my-app-staging-"}}]),
 ], ids=["minimal", "draft-pr", "aws+gcp", "rules", "limits", "alarm prefix"])
 def test_what_the_parser_accepts_the_schema_accepts(data):
     parse(data)

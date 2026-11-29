@@ -677,8 +677,8 @@ class Scanner:
             if db.get("DBInstanceStatus") in ("stopped", "available"):
                 cands.append((db, tags))
         if aurora:
-            self.notes.append(f"{aurora} Aurora cluster member(s) in {region} were not checked (clusters are not "
-                              "covered yet).")
+            self.notes.append(f"{aurora} Aurora cluster member(s) in {region} were not checked: Aurora clusters are "
+                              "not covered.")
         available = [db["DBInstanceIdentifier"] for db, _ in cands if db.get("DBInstanceStatus") == "available"]
         conns = None
         if available:

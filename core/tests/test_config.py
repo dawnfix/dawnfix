@@ -40,7 +40,7 @@ def base(**over):
     (base(sources=[{"aws": {"region": "us-east-1", "alarms": True, "role": "admin"}}]), "role"),
     (base(sources=[{"aws": {"region": "us-east-1", "alarms": "yes"}}]), "alarms: expected true or false"),
     (base(sources=[{"aws": {"region": "us-east-1", "alarms": True, "logs": []}}]), "unknown key(s) logs"),
-    (base(sources=[{"aws": {"region": "us-east-1", "alarms": True, "alarm_prefix": "qc-*"}}]), "alarm_prefix"),
+    (base(sources=[{"aws": {"region": "us-east-1", "alarms": True, "alarm_prefix": "staging-*"}}]), "alarm_prefix"),
     (base(sources=[{"aws": {"region": "us-east-1", "alarms": True, "alarm_prefix": ""}}]), "alarm_prefix"),
     (base(sources=[{"gcp": {"project": "X"}}]), "sources[0].gcp.project"),
     (base(sources=[{"aws": {"region": "us-east-1", "alarms": True}}, {"aws": {"region": "us-east-1", "alarms": True}}]),

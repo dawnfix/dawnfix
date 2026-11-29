@@ -63,7 +63,8 @@ test('the next steps: UUIDs, cloud trust, Pipelines, environments, secured deplo
   assert.match(o, /Enable Pipelines/);
   assert.match(o, /dawnfix-agent\s+type Test\n\s+dawnfix-publish\s+type Staging\n\s+dawnfix-report\s+type Production\n/);
   assert.match(o, /DAWNFIX_AI_API_KEY\s+in dawnfix-agent/);
-  assert.match(o, /DAWNFIX_HOST_TOKEN\s+in dawnfix-publish\s+a repository access token: scopes repository:write, pullrequest:write, pipeline:write/);
+  assert.match(o, /DAWNFIX_HOST_TOKEN\s+in dawnfix-publish\s+a repository access token named Dawnfix \(its bot user opens the pull requests\): scopes repository:write, pullrequest:write, pipeline:write/);
+  assert.match(o, /Access tokens, name it Dawnfix \(its bot user shows as Dawnfix\)/);
   assert.match(o, /DAWNFIX_ENTERPRISE_KEY\s+in dawnfix-report\s+optional/);
   assert.match(o, /DAWNFIX_BITBUCKET_EMAIL/);
   assert.match(o, /Never put a secret in repository or workspace variables/);

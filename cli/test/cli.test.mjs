@@ -191,20 +191,20 @@ test('doctor without gh lists the names to check, and knows the template form', 
 
 test('init: alb, alarm prefix, phi_mode, fix_prs_per_day and region reach the config, the caller and the role', () => {
   const dir = repo();
-  const r = run(['init', '--yes', '--aws-region', 'eu-central-1', '--log-group', '/ecs/qc-api', '--log-group', '/ecs/qc-worker',
-    '--alarm-prefix', 'qc-', '--alb', 'app/qc-lb/*', '--phi-mode', '--fix-prs-per-day', '1'], { cwd: dir });
+  const r = run(['init', '--yes', '--aws-region', 'eu-central-1', '--log-group', '/ecs/staging-api', '--log-group', '/ecs/staging-worker',
+    '--alarm-prefix', 'staging-', '--alb', 'app/staging-lb/*', '--phi-mode', '--fix-prs-per-day', '1'], { cwd: dir });
   assert.equal(r.code, 0, r.err);
   const cfg = parse(readFileSync(join(dir, '.dawnfix.yml'), 'utf8'));
   assert.deepEqual(validate(SCHEMA, cfg), []);
-  assert.deepEqual(cfg.sources[0].aws, { region: 'eu-central-1', log_groups: ['/ecs/qc-api', '/ecs/qc-worker'], alarms: true, alarm_prefix: 'qc-', alb: 'app/qc-lb/*' });
+  assert.deepEqual(cfg.sources[0].aws, { region: 'eu-central-1', log_groups: ['/ecs/staging-api', '/ecs/staging-worker'], alarms: true, alarm_prefix: 'staging-', alb: 'app/staging-lb/*' });
   assert.equal(cfg.phi_mode, true);
   assert.equal(cfg.limits.fix_prs_per_day, 1);
   const wf = parse(readFileSync(join(dir, '.github/workflows/dawnfix.yml'), 'utf8'));
   assert.equal(wf.jobs.dawnfix.with['aws-region'], 'eu-central-1', 'STS in the source region, not us-east-1');
   // The role: one pattern per log group, alarms to the prefix, in the source region.
   assert.match(r.out, /--capabilities CAPABILITY_NAMED_IAM --region eu-central-1/);
-  assert.match(r.out, /LogGroupPrefix='\/ecs\/qc-api\*' LogGroupPrefix2='\/ecs\/qc-worker\*' AlarmNamePrefix='qc-'/);
-  assert.match(r.out, /Log groups the role may read: \/ecs\/qc-api\*, \/ecs\/qc-worker\*\./);
+  assert.match(r.out, /LogGroupPrefix='\/ecs\/staging-api\*' LogGroupPrefix2='\/ecs\/staging-worker\*' AlarmNamePrefix='staging-'/);
+  assert.match(r.out, /Log groups the role may read: \/ecs\/staging-api\*, \/ecs\/staging-worker\*\./);
   assert.match(r.out, /Load balancer and metric reads \(alb\) cannot be scoped in IAM: they are account-wide/);
   // The local dry run uses the developer's own credentials; the CI dry run the role.
   assert.match(r.out, /dry run uses YOUR OWN\n {3}AWS credentials/);
@@ -216,8 +216,8 @@ test('init: alb, alarm prefix, phi_mode, fix_prs_per_day and region reach the co
   assert.match(r.out, /put the same ARN in role: of \.dawnfix\.yml/);
   for (const [args, msg] of [
     [['--fix-prs-per-day', '0'], /--fix-prs-per-day must be a whole number/],
-    [['--alarm-prefix', 'qc-', '--no-alarms'], /contradict/],
-    [['--alarm-prefix', 'qc-*'], /alarm_prefix/],
+    [['--alarm-prefix', 'staging-', '--no-alarms'], /contradict/],
+    [['--alarm-prefix', 'staging-*'], /alarm_prefix/],
     [['--subject-prefix', 'repo:octo/shop-api'], /--subject-prefix must be/],
   ]) {
     const bad = run(['init', '--dry-run', '--log-group', 'a', ...args], { cwd: repo() });
@@ -228,17 +228,17 @@ test('init: alb, alarm prefix, phi_mode, fix_prs_per_day and region reach the co
 
 test('init: the role\'s alarm scope and the verify command agree (AlarmNamePrefix, ReadAlarms=false, every alarm)', () => {
   // A shared account: alarms to a prefix. The verify command checks that scope.
-  let r = run(['init', '--dry-run', '--aws-region', 'eu-west-1', '--log-group', '/ecs/qc/api', '--alarm-prefix', 'qc-'], { cwd: repo() });
+  let r = run(['init', '--dry-run', '--aws-region', 'eu-west-1', '--log-group', '/ecs/staging/api', '--alarm-prefix', 'staging-'], { cwd: repo() });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /LogGroupPrefix='\/ecs\/qc\/api\*' AlarmNamePrefix='qc-'\n/);
+  assert.match(r.out, /LogGroupPrefix='\/ecs\/staging\/api\*' AlarmNamePrefix='staging-'\n/);
   assert.match(r.out, /curl -fsSLO https:\/\/raw\.githubusercontent\.com\/dawnfix\/dawnfix\/v[0-9.]+\/infra\/aws\/verify_readonly\.py/);
-  assert.match(r.out, /venv\/bin\/python verify_readonly\.py <RoleArn> --region eu-west-1 --log-group '\/ecs\/qc\/api' --alarm-prefix 'qc-'\n/);
+  assert.match(r.out, /venv\/bin\/python verify_readonly\.py <RoleArn> --region eu-west-1 --log-group '\/ecs\/staging\/api' --alarm-prefix 'staging-'\n/);
   // Alarms off: the role gets no DescribeAlarms at all, and the verifier is told so.
-  r = run(['init', '--dry-run', '--log-group', '/ecs/qc/api', '--no-alarms', '--aws-role-arn', 'arn:aws:iam::123456789012:role/qc-reader'], { cwd: repo() });
+  r = run(['init', '--dry-run', '--log-group', '/ecs/staging/api', '--no-alarms', '--aws-role-arn', 'arn:aws:iam::123456789012:role/staging-reader'], { cwd: repo() });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /LogGroupPrefix='\/ecs\/qc\/api\*' ReadAlarms=false\n/);
+  assert.match(r.out, /LogGroupPrefix='\/ecs\/staging\/api\*' ReadAlarms=false\n/);
   assert.match(r.out, /and no alarm at all \(ReadAlarms=false\)/);
-  assert.match(r.out, /verify_readonly\.py arn:aws:iam::123456789012:role\/qc-reader --region us-east-1 --log-group '\/ecs\/qc\/api' --no-alarms\n/);
+  assert.match(r.out, /verify_readonly\.py arn:aws:iam::123456789012:role\/staging-reader --region us-east-1 --log-group '\/ecs\/staging\/api' --no-alarms\n/);
   // Every alarm: neither flag; the template's defaults.
   r = run(['init', '--dry-run'], { cwd: repo() });
   assert.equal(r.code, 0, r.err);
@@ -250,24 +250,24 @@ test('init: the role\'s alarm scope and the verify command agree (AlarmNamePrefi
 });
 
 test('the role\'s log group patterns: one per log group, never widened to "/*" for two families', () => {
-  // A QC environment in an account shared with production: ECS and Lambda log groups.
-  assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/ecs/qc/worker', '/aws/lambda/qc-billing']),
-    { patterns: ['/ecs/qc/api*', '/ecs/qc/worker*', '/aws/lambda/qc-billing*'], merged: false, merges: [] });
+  // A staging environment in an account shared with production: ECS and Lambda log groups.
+  assert.deepEqual(logGroupPatterns(['/ecs/staging/api', '/ecs/staging/worker', '/aws/lambda/staging-billing']),
+    { patterns: ['/ecs/staging/api*', '/ecs/staging/worker*', '/aws/lambda/staging-billing*'], merged: false, merges: [] });
   // in the configured order, not sorted: LogGroupPrefix is the first log group given
-  assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/aws/lambda/qc-billing']).patterns, ['/ecs/qc/api*', '/aws/lambda/qc-billing*']);
-  assert.deepEqual(logGroupPatterns(['/aws/lambda/qc-billing', '/ecs/qc/api']).patterns, ['/aws/lambda/qc-billing*', '/ecs/qc/api*']);
+  assert.deepEqual(logGroupPatterns(['/ecs/staging/api', '/aws/lambda/staging-billing']).patterns, ['/ecs/staging/api*', '/aws/lambda/staging-billing*']);
+  assert.deepEqual(logGroupPatterns(['/aws/lambda/staging-billing', '/ecs/staging/api']).patterns, ['/aws/lambda/staging-billing*', '/ecs/staging/api*']);
   // a group covered by another's pattern is dropped; a trailing * is taken as given
-  assert.deepEqual(logGroupPatterns(['/ecs/qc/api', '/ecs/qc/api-v2', '/aws/lambda/qc-*']).patterns, ['/ecs/qc/api*', '/aws/lambda/qc-*']);
+  assert.deepEqual(logGroupPatterns(['/ecs/staging/api', '/ecs/staging/api-v2', '/aws/lambda/staging-*']).patterns, ['/ecs/staging/api*', '/aws/lambda/staging-*']);
   assert.deepEqual(logGroupPatterns([]).patterns, ['*']);
   assert.deepEqual(logGroupPatterns(['has space']).patterns, ['*']);
   // past four, the closest two merge into their common prefix, and that is flagged
-  const many = logGroupPatterns(['/ecs/qc/a', '/ecs/qc/b', '/aws/lambda/qc-x', '/aws/lambda/qc-y', '/aws/rds/qc/error']);
+  const many = logGroupPatterns(['/ecs/staging/a', '/ecs/staging/b', '/aws/lambda/staging-x', '/aws/lambda/staging-y', '/aws/rds/staging/error']);
   assert.equal(many.merged, true);
   assert.equal(many.patterns.length, 4);
-  assert.deepEqual(many.patterns, ['/ecs/qc/a*', '/ecs/qc/b*', '/aws/lambda/qc-*', '/aws/rds/qc/error*']);
-  const r = run(['init', '--dry-run', '--log-group', '/ecs/qc/api', '--log-group', '/ecs/qc/worker', '--log-group', '/aws/lambda/qc-billing', '--no-alarms'], { cwd: repo() });
+  assert.deepEqual(many.patterns, ['/ecs/staging/a*', '/ecs/staging/b*', '/aws/lambda/staging-*', '/aws/rds/staging/error*']);
+  const r = run(['init', '--dry-run', '--log-group', '/ecs/staging/api', '--log-group', '/ecs/staging/worker', '--log-group', '/aws/lambda/staging-billing', '--no-alarms'], { cwd: repo() });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /RoleName=dawnfix-read-shop-api LogGroupPrefix='\/ecs\/qc\/api\*' LogGroupPrefix2='\/ecs\/qc\/worker\*' LogGroupPrefix3='\/aws\/lambda\/qc-billing\*' ReadAlarms=false\n/);
+  assert.match(r.out, /RoleName=dawnfix-read-shop-api LogGroupPrefix='\/ecs\/staging\/api\*' LogGroupPrefix2='\/ecs\/staging\/worker\*' LogGroupPrefix3='\/aws\/lambda\/staging-billing\*' ReadAlarms=false\n/);
   assert.doesNotMatch(r.out, /LogGroupPrefix='\/\*'/);
   const six = run(['init', '--dry-run', '--no-alarms', ...['a1', 'a2', 'b1', 'b2', 'c1', 'd1'].flatMap((g) => ['--log-group', `/x/${g}`])], { cwd: repo() });
   assert.match(six.out, /6 log groups, and the role takes at most 4 patterns, so some were merged:\n\s+\/x\/a1, \/x\/a2 -> \/x\/a\*\n\s+\/x\/b1, \/x\/b2 -> \/x\/b\*\n/);
@@ -276,25 +276,25 @@ test('the role\'s log group patterns: one per log group, never widened to "/*" f
 
 test('the merge note: only when log groups were merged, naming them; two families are not a merge', () => {
   // Nine log groups in two families, given as the families' patterns plus groups they cover: no merge.
-  const fams = ['/ecs/qc/*', '/ecs/qc/api', '/ecs/qc/worker', '/ecs/qc/web', '/ecs/qc/cron',
-    '/aws/lambda/qc-*', '/aws/lambda/qc-billing', '/aws/lambda/qc-mail', '/aws/lambda/qc-auth'];
-  assert.deepEqual(logGroupPatterns(fams), { patterns: ['/ecs/qc/*', '/aws/lambda/qc-*'], merged: false, merges: [] });
+  const fams = ['/ecs/staging/*', '/ecs/staging/api', '/ecs/staging/worker', '/ecs/staging/web', '/ecs/staging/cron',
+    '/aws/lambda/staging-*', '/aws/lambda/staging-billing', '/aws/lambda/staging-mail', '/aws/lambda/staging-auth'];
+  assert.deepEqual(logGroupPatterns(fams), { patterns: ['/ecs/staging/*', '/aws/lambda/staging-*'], merged: false, merges: [] });
   let r = run(['init', '--dry-run', '--no-alarms', ...fams.flatMap((g) => ['--log-group', g])], { cwd: repo() });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Log groups the role may read: \/ecs\/qc\/\*, \/aws\/lambda\/qc-\*\./);
+  assert.match(r.out, /Log groups the role may read: \/ecs\/staging\/\*, \/aws\/lambda\/staging-\*\./);
   assert.doesNotMatch(r.out, /merged|families/);
   // Nine log groups named one by one, in the same two families: past four patterns they are merged, and each merge is named.
-  const named = ['/ecs/qc/api', '/ecs/qc/worker', '/ecs/qc/web', '/ecs/qc/cron', '/ecs/qc/admin',
-    '/aws/lambda/qc-billing', '/aws/lambda/qc-mail', '/aws/lambda/qc-auth', '/aws/lambda/qc-sync'];
+  const named = ['/ecs/staging/api', '/ecs/staging/worker', '/ecs/staging/web', '/ecs/staging/cron', '/ecs/staging/admin',
+    '/aws/lambda/staging-billing', '/aws/lambda/staging-mail', '/aws/lambda/staging-auth', '/aws/lambda/staging-sync'];
   const m = logGroupPatterns(named);
   assert.equal(m.merged, true);
   assert.ok(m.patterns.length <= 4);
-  assert.deepEqual(m.merges.find((x) => x.pattern === '/aws/lambda/qc-*').from,
-    ['/aws/lambda/qc-billing', '/aws/lambda/qc-mail', '/aws/lambda/qc-auth', '/aws/lambda/qc-sync']);
+  assert.deepEqual(m.merges.find((x) => x.pattern === '/aws/lambda/staging-*').from,
+    ['/aws/lambda/staging-billing', '/aws/lambda/staging-mail', '/aws/lambda/staging-auth', '/aws/lambda/staging-sync']);
   for (const x of m.merges) assert.ok(x.from.length > 1 && x.from.every((g) => g.startsWith(x.pattern.slice(0, -1))));
   r = run(['init', '--dry-run', '--no-alarms', ...named.flatMap((g) => ['--log-group', g])], { cwd: repo() });
   assert.match(r.out, /9 log groups, and the role takes at most 4 patterns, so some were merged:/);
-  assert.match(r.out, /\/aws\/lambda\/qc-billing, \/aws\/lambda\/qc-mail, \/aws\/lambda\/qc-auth, \/aws\/lambda\/qc-sync -> \/aws\/lambda\/qc-\*\n/);
+  assert.match(r.out, /\/aws\/lambda\/staging-billing, \/aws\/lambda\/staging-mail, \/aws\/lambda\/staging-auth, \/aws\/lambda\/staging-sync -> \/aws\/lambda\/staging-\*\n/);
   assert.doesNotMatch(r.out, /families/);
   // Four or fewer: never.
   r = run(['init', '--dry-run', '--no-alarms', ...named.slice(0, 4).flatMap((g) => ['--log-group', g])], { cwd: repo() });
@@ -320,12 +320,12 @@ test('init --node-version: the caller passes node-version to the fix job', () =>
 });
 
 test('init --aws-role-arn: the stack keeps the role\'s own name', () => {
-  const r = run(['init', '--dry-run', '--log-group', 'qc-api', '--no-alarms', '--aws-role-arn', 'arn:aws:iam::123456789012:role/qc-dawnfix-reader'], { cwd: repo() });
+  const r = run(['init', '--dry-run', '--log-group', 'staging-api', '--no-alarms', '--aws-role-arn', 'arn:aws:iam::123456789012:role/staging-dawnfix-reader'], { cwd: repo() });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /RoleName=qc-dawnfix-reader LogGroupPrefix='qc-api\*'/);
+  assert.match(r.out, /RoleName=staging-dawnfix-reader LogGroupPrefix='staging-api\*'/);
   assert.doesNotMatch(r.out, /RoleName=dawnfix-read-shop-api/);
-  const p = run(['init', '--dry-run', '--log-group', 'qc-api', '--no-alarms', '--aws-role-arn', 'arn:aws:iam::123456789012:role/ci/qc-reader'], { cwd: repo() });
-  assert.match(p.out, /RoleName=qc-reader /);
+  const p = run(['init', '--dry-run', '--log-group', 'staging-api', '--no-alarms', '--aws-role-arn', 'arn:aws:iam::123456789012:role/ci/staging-reader'], { cwd: repo() });
+  assert.match(p.out, /RoleName=staging-reader /);
 });
 
 test('init and doctor online: an existing GitHub OIDC provider is reused, a missing one created', () => {
@@ -333,7 +333,7 @@ test('init and doctor online: an existing GitHub OIDC provider is reused, a miss
   const arn = 'arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com';
   const aws = fakeAws({ providers: ['arn:aws:iam::123456789012:oidc-provider/gitlab.com', arn] });
   const dir = repo();
-  let r = run(['init', '--yes', '--log-group', 'qc-api', '--no-alarms'], { cwd: dir, path: `${git}:${aws}:${fakeGh()}`, online: true });
+  let r = run(['init', '--yes', '--log-group', 'staging-api', '--no-alarms'], { cwd: dir, path: `${git}:${aws}:${fakeGh()}`, online: true });
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, new RegExp(`CreateOIDCProvider=false ExistingOIDCProviderArn=${arn.replace(/[.]/g, '\\.')} RoleName=dawnfix-read-shop-api`));
   assert.match(r.out, /has GitHub's OIDC provider already/);
@@ -343,12 +343,12 @@ test('init and doctor online: an existing GitHub OIDC provider is reused, a miss
   assert.match(d.out, /ok {4}GitHub's OIDC provider exists in the AWS account your credentials reach/);
   // none in the account: the stack creates it, and doctor warns
   const none = fakeAws({ providers: [] });
-  r = run(['init', '--dry-run', '--log-group', 'qc-api', '--no-alarms'], { cwd: repo(), path: `${git}:${none}:${fakeGh()}`, online: true });
+  r = run(['init', '--dry-run', '--log-group', 'staging-api', '--no-alarms'], { cwd: repo(), path: `${git}:${none}:${fakeGh()}`, online: true });
   assert.match(r.out, /CreateOIDCProvider=true RoleName=/);
   assert.match(r.out, /GitHub's OIDC provider is not in the account your AWS credentials reach yet/);
   assert.match(run(['doctor'], { cwd: dir, path: `${none}:${fakeGh()}`, online: true }).out, /warn {2}no GitHub OIDC provider in the AWS account/);
   // no credentials: the 0.5.1 output with how to check
-  r = run(['init', '--dry-run', '--log-group', 'qc-api', '--no-alarms'], { cwd: repo(), path: `${git}:${fakeGh()}`, online: true });
+  r = run(['init', '--dry-run', '--log-group', 'staging-api', '--no-alarms'], { cwd: repo(), path: `${git}:${fakeGh()}`, online: true });
   assert.match(r.out, /CreateOIDCProvider=true RoleName=/);
   assert.match(r.out, /aws iam list-open-id-connect-providers shows it/);
 });
@@ -366,7 +366,7 @@ test('init online: the release commit SHA with its tag as a comment, and the imm
   const dir = repo({}, 'example-org/my-app');
   const gh = fakeGh({ oidcSub: { use_immutable_subject: true, sub_claim_prefix: 'repo:example-org@12345678/my-app@987654321' } });
   const git = fakeGitLsRemote(sha, `v${VERSION}`);
-  const r = run(['init', '--yes', '--log-group', 'qc-api'], { cwd: dir, path: `${git}:${gh}`, online: true });
+  const r = run(['init', '--yes', '--log-group', 'staging-api'], { cwd: dir, path: `${git}:${gh}`, online: true });
   assert.equal(r.code, 0, r.err);
   const text = readFileSync(join(dir, '.github/workflows/dawnfix.yml'), 'utf8');
   assert.match(text, new RegExp(`uses: dawnfix/dawnfix/\\.github/workflows/dawnfix\\.yml@${sha} # v${VERSION.replace(/\./g, '\\.')}\n`));

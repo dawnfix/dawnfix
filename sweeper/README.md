@@ -47,7 +47,7 @@ What it looks for (created or last active before `--before-date`):
 Commands come out in dependency order: DNS first (dangling names are a takeover risk),
 consumers before what they consume, logs last. A database is never "delete" on metrics alone.
 
-Not covered yet (heavier, or needs more than a Describe call to judge): CloudFront
+Not covered (heavier, or needs more than a Describe call to judge): CloudFront
 distributions, S3 buckets and API Gateway stages behind dangling DNS; Aurora clusters and
 cluster snapshots; launch templates and Auto Scaling groups (so AMIs stay "verify");
 ElastiCache, OpenSearch, EKS; cross-account AMI sharing.
