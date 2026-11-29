@@ -54,7 +54,11 @@ Run it with the customer's own (admin) credentials, not the role's. Three checks
    grant actions inside READ_ONLY_PATTERNS, and no pattern that covers CROSS_SCOPE_READS.
    The simulator matches resources literally, so a
    grant such as s3:PutObject on one bucket would not show up against "*"; this catches it.
-3. Trust policy: if GitHub OIDC is trusted, the statement must pin `aud` and `sub`.
+3. Trust policy: if GitHub OIDC is trusted, the statement must pin `aud` and `sub`. GitLab OIDC
+   (gitlab.com) must pin `aud` and one exact StringEquals `sub`,
+   project_path:GROUP/PROJECT:ref_type:branch:ref:BRANCH; Bitbucket OIDC must pin the workspace
+   audience and a StringLike `sub` of ONE deployment environment, {REPO-UUID}:{ENV-UUID}:*
+   (the repository-wide {REPO-UUID}:* is refused, since 0.6.1), for every role profile.
 
 Exit 0 when the role passes, 1 when it does not, 2 on usage or AWS errors.
 Caller needs iam:SimulatePrincipalPolicy, iam:GetRole, iam:ListRolePolicies,
@@ -503,16 +507,19 @@ def trust_problems(trust: dict, external_id_required: bool = False, oidc_sub: re
         if principal == "*" or (isinstance(principal, dict) and "*" in _as_list(principal.get("AWS"))):
             problems.append("trust policy allows any principal")
             continue
+        # GitLab or Bitbucket OIDC: held to the templates' exact forms for every role (the dawnfix
+        # role's GitLab and Bitbucket templates too); for a GitHub-only profile, refused below.
+        feds = _as_list(principal.get("Federated")) if isinstance(principal, dict) else []
+        others = [k for k in principal if k != "Federated"] if isinstance(principal, dict) else [principal]
+        allowed_ci = other_oidc if oidc_sub is not None else ("gitlab", "bitbucket")
+        ci = {_ci_issuer(f, allowed_ci) for f in feds}
+        if not others and len(feds) == 1 and ci - {""}:
+            (kind,) = ci
+            oidc_statements += 1
+            problems += _ci_oidc_problems(kind, str(feds[0]).split(":oidc-provider/", 1)[1],
+                                          st.get("Condition") or {}, expect_sub)
+            continue
         if oidc_sub is not None:
-            feds = _as_list(principal.get("Federated")) if isinstance(principal, dict) else []
-            others = [k for k in principal if k != "Federated"] if isinstance(principal, dict) else [principal]
-            ci = {_ci_issuer(f, other_oidc) for f in feds}
-            if not others and len(feds) == 1 and ci - {""}:
-                (kind,) = ci
-                oidc_statements += 1
-                problems += _ci_oidc_problems(kind, str(feds[0]).split(":oidc-provider/", 1)[1],
-                                              st.get("Condition") or {}, expect_sub)
-                continue
             if others or not feds or any(not str(f).endswith(f"oidc-provider/{GITHUB_OIDC}") for f in feds):
                 problems.append("trust policy allows a principal other than "
                                 + ("GitHub, GitLab or Bitbucket OIDC" if other_oidc else "GitHub OIDC") + ": "

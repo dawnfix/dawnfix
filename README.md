@@ -261,9 +261,12 @@ Hardening:
 2. **Turn Pipelines on** in Repository settings > Pipelines > Settings.
 3. **Read-only cloud role.** It trusts your workspace's OIDC issuer
    (`api.bitbucket.org/2.0/workspaces/<workspace>/pipelines-config/identity/oidc`), the audience
-   `ari:cloud:bitbucket::workspace/<workspace UUID>`, and only your repository's UUID as the
-   subject. AWS: `infra/aws/dawnfix-read-role-bitbucket.yaml` with CloudFormation. GCP:
-   `infra/gcp/setup-wif-bitbucket.sh`, which prints the value for `DAWNFIX_GCP_WIF_PROVIDER`.
+   `ari:cloud:bitbucket::workspace/<workspace UUID>`, and only steps in your repository's
+   deployment environment `dawnfix-read`, where the read step runs (`EnvironmentUuid`, required).
+   Create that environment first (type Test, no secret in it) and restrict it to your main branch
+   (Deployment permissions, Bitbucket Premium): without that, anyone with write access can run a
+   branch pipeline in it. AWS: `infra/aws/dawnfix-read-role-bitbucket.yaml` with CloudFormation.
+   GCP: `infra/gcp/setup-wif-bitbucket.sh`, which prints the value for `DAWNFIX_GCP_WIF_PROVIDER`.
 4. **Deployment environments and secrets** (Repository settings > Deployments). Each secret is
    a secured variable of one environment:
 
@@ -275,7 +278,8 @@ Hardening:
 
    Never put a secret in repository or workspace variables: those reach every step. Not
    secret (repository variables): `DAWNFIX_AWS_ROLE_ARN` and `DAWNFIX_AWS_REGION`, or
-   `DAWNFIX_GCP_WIF_PROVIDER`. Each run records a deployment in the three environments.
+   `DAWNFIX_GCP_WIF_PROVIDER`. Each run records a deployment in the four environments
+   (`dawnfix-read` too).
 
 5. **Schedule.** Repository settings > Pipelines > Schedules: your main branch, the custom
    pipeline `dawnfix`, hourly. To run it by hand: Pipelines > Run pipeline, custom: dawnfix,
@@ -342,12 +346,12 @@ command. [prompts/ci/](prompts/ci/) holds the instructions the workflow gives it
 |---|---|
 | [core/](core/README.md) | `dawnfix-core`: the deterministic tick (query, fingerprint, dedupe, redact), the findings and ingest schemas |
 | [.github/workflows/](.github/workflows/) | the reusable workflows `dawnfix.yml`, `parity.yml`, `flare.yml`, `receipt.yml`, and `release.yml` |
-| [templates/](templates/) | `.dawnfix.yml` and the copy-it-yourself workflows: `dawnfix.yml`, and the optional `dawnfix-parity.yml`, `dawnfix-flare.yml`, `dawnfix-receipt.yml` |
+| [templates/](templates/) | `.dawnfix.yml` and the copy-it-yourself workflows: `dawnfix.yml`, and the optional `dawnfix-parity.yml`, `dawnfix-flare.yml`, `dawnfix-receipt.yml`; the GitLab CI templates and Bitbucket Pipelines files of Dawnfix, Parity and Flare |
 | [infra/](infra/aws/README.md) | the read-only AWS role (CloudFormation), its verifier, the GCP Workload Identity script |
 | [prompts/](prompts/README.md) | copy-paste prompts for coding agents, and the CI agent's instructions |
 | [logbill/](logbill/README.md) | Dawnfix Logbill: read-only CloudWatch Logs bill X-ray that runs on your machine. Google Cloud Logging: coming soon |
-| [parity/](parity/README.md) | Dawnfix Parity: read-only config drift between AWS environments and a secret inventory; names and metadata only. Google Cloud, GitLab CI and Bitbucket Pipelines: coming soon |
-| [flare/](flare/README.md) | Dawnfix Flare: read-only audit of Cloudflare accounts and Workers and your wrangler files; one bundled file, `node flare/dist/cli.js`. In CI on GitLab and Bitbucket: coming soon |
+| [parity/](parity/README.md) | Dawnfix Parity: read-only config drift between AWS environments and a secret inventory; names and metadata only. In CI on GitHub, GitLab and Bitbucket. Google Cloud: coming soon |
+| [flare/](flare/README.md) | Dawnfix Flare: read-only audit of Cloudflare accounts and Workers and your wrangler files; one bundled file, `node flare/dist/cli.js`. In CI on GitHub, GitLab and Bitbucket |
 | [sweeper/](sweeper/README.md) | Dawnfix Sweeper: what an AWS migration left behind, priced per month, with a teardown plan; never deletes. Google Cloud: coming soon |
 | [leastpriv/](leastpriv/README.md) | Dawnfix Leastpriv: least-privilege trim of one IAM role from last-accessed data, as a PR body and diffs; never changes IAM. Google Cloud IAM: coming soon |
 | [receipt/](receipt/README.md) | Dawnfix Receipt: a comment on every production deploy with what it did to the AWS bill. Google Cloud Billing, GitLab CI and Bitbucket Pipelines: coming soon |
@@ -377,6 +381,16 @@ name (owner/name, or the full GitLab group path) and the CI run's ID, in request
 https://dawnfix.dev/security. Without the key, each of those steps prints one line, such as
 "Hosted reporting (status page and digest) needs an Enterprise key.", sends nothing, and the
 run goes on.
+
+## Release notes
+
+- **0.6.1**: the first release with Parity and Flare on GitLab CI and Bitbucket Pipelines
+  (`npx dawnfix init --host gitlab|bitbucket --tools parity,flare`). Bitbucket: the cloud roles
+  of Dawnfix and Parity trust one deployment environment only (`dawnfix-read`,
+  `dawnfix-parity`), never the whole repository; the read step now runs in `dawnfix-read`.
+  Upgrading a Bitbucket setup: create `dawnfix-read` (type Test), update the role's stack with
+  `EnvironmentUuid`, take the new `bitbucket-pipelines.yml`.
+- **0.6.0** was tagged but never published (no PyPI or npm package): use 0.6.1.
 
 ## License
 

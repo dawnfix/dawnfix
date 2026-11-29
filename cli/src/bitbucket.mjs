@@ -11,6 +11,9 @@ export const TEMPLATE = new TextDecoder().decode(TEMPLATE_BYTES);
 export const PIPELINE = 'dawnfix';
 export const FILE = 'bitbucket-pipelines.yml';
 
+/** The read step's deployment environment: the cloud role's trust names it (no secret in it). */
+export const READ_ENV = 'dawnfix-read';
+
 /** Secured deployment variables: each in the one deployment environment whose step uses it. */
 export const SECRETS = [
   ['DAWNFIX_AI_API_KEY', 'dawnfix-agent', 'Test', 'your AI API key (Claude today)'],
@@ -44,16 +47,21 @@ export function bitbucketNextSteps(a, repo, { wroteCi }) {
   let n = 1;
   out.push(`${n++}. The UUIDs the cloud trust needs. Repository settings > Pipelines > OpenID Connect shows the`,
     '   identity provider URL and the audience (ari:cloud:bitbucket::workspace/<workspace UUID>). The repository',
-    `   UUID (with its braces) is the "uuid" of GET https://api.bitbucket.org/2.0/repositories/${full}.`);
+    `   UUID (with its braces) is the "uuid" of GET https://api.bitbucket.org/2.0/repositories/${full}.`,
+    `   The read step runs in the deployment environment ${READ_ENV} (Repository settings > Deployments, type Test),`,
+    '   and the cloud role trusts only steps in it: create it first; its UUID (with braces) is the "uuid" of',
+    `   ${READ_ENV} in GET https://api.bitbucket.org/2.0/repositories/${full}/environments/.`,
+    `   Restrict ${READ_ENV} to ${b} (Deployment permissions, Bitbucket Premium). Without that, anyone with write`,
+    '   access can run a branch pipeline in it and read with the role.');
   if (a.cloud === 'aws') {
     const provider = providerOverrides(a, { what: "this workspace's OIDC provider", readme: `${REPO_URL}/blob/${TAG}/infra/aws/README.md` });
-    out.push(`${n++}. The read-only AWS role (CloudFormation; logs and alarms read only, trusts only ${full}'s pipelines):`,
+    out.push(`${n++}. The read-only AWS role (CloudFormation; logs and alarms read only, trusts only ${full}'s ${READ_ENV} steps):`,
       `   ${REPO_URL}/blob/${TAG}/infra/aws/dawnfix-read-role-bitbucket.yaml`,
       `   curl -fsSLO ${RAW}/infra/aws/dawnfix-read-role-bitbucket.yaml`,
       '   aws cloudformation deploy --template-file dawnfix-read-role-bitbucket.yaml \\',
       `     --stack-name dawnfix-read-${bb.slug} --capabilities CAPABILITY_NAMED_IAM \\`,
       `     --parameter-overrides Workspace=${bb.workspace} WorkspaceUuid=<workspace UUID, no braces> \\`,
-      `       RepositoryUuid='{<repository UUID>}' ${provider.args} RoleName=${roleNameOf(a, `dawnfix-read-${bb.slug}`)} ${scopeOverrides(a)}`,
+      `       RepositoryUuid='{<repository UUID>}' EnvironmentUuid='{<${READ_ENV} UUID>}' ${provider.args} RoleName=${roleNameOf(a, `dawnfix-read-${bb.slug}`)} ${scopeOverrides(a)}`,
       ...provider.notes,
       `   Repository variables (Repository settings > Pipelines > Repository variables; not secured, not secrets):`,
       `   DAWNFIX_AWS_ROLE_ARN = ${a.awsRoleArn || `the RoleArn output of the stack dawnfix-read-${bb.slug}`}`,
@@ -68,7 +76,8 @@ export function bitbucketNextSteps(a, repo, { wroteCi }) {
       `   DAWNFIX_GCP_WIF_PROVIDER = ${a.gcpWifProvider || 'the provider name setup-wif-bitbucket.sh prints'}`);
   }
   out.push(`${n++}. Turn Pipelines on: Repository settings > Pipelines > Settings > Enable Pipelines.`,
-    `${n++}. Deployment environments (Repository settings > Deployments), one per secret, in Bitbucket's order:`,
+    `${n++}. Deployment environments (Repository settings > Deployments), in Bitbucket's order:`,
+    `   ${READ_ENV.padEnd(16)} type Test         (no secret; the cloud role trusts only this one)`,
     ...SECRETS.map(([, env, type]) => `   ${env.padEnd(16)} type ${type}`),
     `${n++}. Secrets: SECURED deployment variables, each in the one environment whose step uses it, so no other`,
     '   step ever holds it. Never put a secret in repository or workspace variables: those reach every step.',

@@ -37,7 +37,7 @@ pipelines:
           max-time: 15
           script:
             - |
-              export DAWNFIX_VERSION="0.6.0"
+              export DAWNFIX_VERSION="0.6.1"
               export npm_config_ignore_scripts=true npm_config_update_notifier=false npm_config_fund=false
               out=.dawnfix-out/flare; mkdir -p "$out"
               if [ -z "$FLARE_CLOUDFLARE_API_TOKEN$FLARE_CLOUDFLARE_API_TOKEN_2$FLARE_CLOUDFLARE_API_TOKEN_3$FLARE_CLOUDFLARE_API_TOKEN_4$FLARE_CLOUDFLARE_API_TOKEN_5" ]; then
