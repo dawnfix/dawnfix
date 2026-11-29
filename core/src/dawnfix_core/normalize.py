@@ -215,6 +215,85 @@ def parse_log_message(text: str) -> dict:
     }
 
 
+# One logical log entry printed over several lines (a pretty-printed error object, a stack
+# trace, "caused by:" chains) arrives from CloudWatch as one event per line when the log driver
+# has no multiline pattern (ECS awslogs, Docker). Lines that cannot start a record are joined to
+# the record before them in the same stream, when they follow it within ENTRY_GAP_MS.
+ENTRY_GAP_MS = 1000
+ENTRY_MAX_LINES = 200
+SAMPLE_LINES = 12
+# A line that only continues a record: indented (stack frames, pretty-printed JSON), a JSON
+# fragment ("key": value, a closing bracket, a lone opening one), a stack frame or a cause.
+CONTINUATION = re.compile(r'^(?:\s|[}\])]|[{\[]\s*$|"[^"\n]*"\s*:|(?-i:at\s)|caused by\b|\.\.\.\s*\d+\s+more\b)', re.I)
+# "SomeError: message" or "SomeException" alone on a line: the thrown error under a header line.
+EXCEPTION_LINE = re.compile(r"^(?:[A-Za-z_$][\w$]*\.)*[A-Z][\w$]*(?:Error|Exception|Fault)(?::\s|\s*$)")
+
+
+def starts_record(text: str) -> bool:
+    """Whether a log line can begin a new log entry, or only continue the one before it."""
+    text = text or ""
+    s = text.strip()
+    if s.startswith("{") and s.endswith("}"):
+        try:
+            if isinstance(json.loads(s), dict):
+                return True  # one structured record on one line
+        except ValueError:
+            pass
+    return not (CONTINUATION.match(text) or EXCEPTION_LINE.match(s))
+
+
+def group_entries(lines, gap_ms: int = ENTRY_GAP_MS, max_lines: int = ENTRY_MAX_LINES):
+    """Groups (stream, timestamp_ms, text) lines, in the order read, into log entries: a line
+    that cannot start a record joins the last entry of its stream when it follows that entry's
+    previous line within gap_ms. Yields lists of (stream, timestamp_ms, text); an entry is
+    yielded once it can no longer grow, so callers can stop reading at any point."""
+    open_by_stream: dict = {}
+    order: list = []  # open entries, oldest first
+    for stream, ts, text in lines:
+        entry = open_by_stream.get(stream)
+        if (entry is not None and not starts_record(text) and len(entry) < max_lines
+                and ts is not None and entry[-1][1] is not None and 0 <= ts - entry[-1][1] <= gap_ms):
+            entry.append((stream, ts, text))
+            continue
+        if entry is not None:
+            order.remove(entry)
+            yield entry
+        entry = [(stream, ts, text)]
+        open_by_stream[stream] = entry
+        order.append(entry)
+    yield from order
+
+
+def parse_log_entry(lines: list[str]) -> dict:
+    """Parses one log entry of one or more lines (parse_log_message for each). One line: exactly
+    parse_log_message, so single-line fingerprints do not change. Several: one result, whose
+    message starts with the line that names the error ("SomeError: message" when there is one,
+    else the first error line), with the first specific error class, method, route and status
+    found in any line, and is_error when any line is an error."""
+    if len(lines) == 1:
+        return parse_log_message(lines[0])
+    parsed = [parse_log_message(x) for x in lines]
+    errors = [i for i, p in enumerate(parsed) if p["is_error"]]
+    if not errors:
+        return {**parsed[0], "message": "\n".join(x.strip() for x in lines[:SAMPLE_LINES])}
+    head = next((i for i, x in enumerate(lines) if EXCEPTION_LINE.match(x.strip())), errors[0])
+    out = dict(parsed[head])
+    order = [head] + [i for i in range(len(parsed)) if i != head]
+    for key in ("method", "route", "status"):
+        if not out[key]:
+            out[key] = next((parsed[i][key] for i in order if parsed[i][key]), out[key])
+    if out["error_class"] == "Error" or out["error_class"].startswith("HTTP"):
+        specific = next((parsed[i]["error_class"] for i in order if parsed[i]["error_class"] != "Error"
+                         and not parsed[i]["error_class"].startswith("HTTP")), None)
+        if specific:
+            out["error_class"] = specific
+    first = parsed[head]["message"] or lines[head].strip()
+    rest = [x.strip() for i, x in enumerate(lines) if i != head and x.strip()]
+    out["message"] = "\n".join([first, *rest][:SAMPLE_LINES])
+    out["is_error"] = True
+    return out
+
+
 def service_name(name: str) -> str:
     """Log group / resource name as a stable service label."""
     s = safe_redact(name or "unknown")

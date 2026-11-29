@@ -3,7 +3,7 @@ import fnmatch
 from datetime import datetime, timezone
 
 from ..awsguard import DEFAULT_ALLOWED, READ_ONLY_OPERATIONS, ReadOnlyViolation, make_client
-from ..normalize import Event, parse_log_message, service_name
+from ..normalize import Event, group_entries, parse_log_entry, service_name
 from . import SourceError, Window
 
 # The guard lives in dawnfix_core.awsguard (public: make_client, ReadOnlyViolation, the
@@ -88,26 +88,36 @@ class AwsSource:
         logs = self.client("logs")
         service = service_name(group.name)
         out = []
+        # One event per line comes back when the log driver splits a multi-line entry (a
+        # pretty-printed error object, a stack trace): its lines are joined into one entry
+        # first (normalize.group_entries), so one error is one fingerprint.
+        for lines in group_entries(self._lines(logs, params)):
+            p = parse_log_entry([text for _, _, text in lines])
+            if not p["is_error"]:
+                continue
+            if len(out) >= budget:
+                self.truncated = True
+                return out
+            out.append(Event(
+                source="aws", source_id=self.id, kind="log", service=service,
+                route=p["route"], method=p["method"], status=p["status"],
+                error_class=p["error_class"], message=p["message"],
+                timestamp=_ms(lines[0][1]),
+            ))
+        return out
+
+    @staticmethod
+    def _lines(logs, params):
+        """(stream, timestamp ms, message) of every matching event, page by page."""
+        params = dict(params)
         for _ in range(MAX_PAGES):
             resp = logs.filter_log_events(**params)
             for ev in resp.get("events", []):
-                p = parse_log_message(ev.get("message", ""))
-                if not p["is_error"]:
-                    continue
-                out.append(Event(
-                    source="aws", source_id=self.id, kind="log", service=service,
-                    route=p["route"], method=p["method"], status=p["status"],
-                    error_class=p["error_class"], message=p["message"],
-                    timestamp=_ms(ev.get("timestamp")),
-                ))
-                if len(out) >= budget:
-                    self.truncated = True
-                    return out
+                yield ev.get("logStreamName", ""), ev.get("timestamp"), ev.get("message", "")
             token = resp.get("nextToken")
             if not token or token == params.get("nextToken"):
                 break
             params["nextToken"] = token
-        return out
 
     def _alarms(self) -> list[Event]:
         cw = self.client("cloudwatch")

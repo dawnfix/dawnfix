@@ -107,7 +107,7 @@ permissions: {}
 # CORE_REF is the fallback: a tag or commit SHA of github.com/dawnfix/dawnfix. When it is set,
 # dawnfix-core is installed from git at that ref and the instructions are loaded from it.
 env:
-  DAWNFIX_VERSION: "0.5.7"
+  DAWNFIX_VERSION: "0.5.8"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
 
 jobs:
@@ -301,12 +301,25 @@ jobs:
             jq -r '.sources[] | select(.truncated) | "::warning::source \(.id) hit max_events_per_source; counts are a lower bound"' "$OUT/findings.json"
           fi
 
+      # Nothing new: the state is saved now. Something new: only once the agent's job handled
+      # it (the save-state job at the end), so a failed or empty agent run leaves those
+      # fingerprints unknown and the next tick tries them again.
       - name: Save state
-        if: steps.tick.outcome == 'success' && env.DRY_RUN != 'true'
+        if: steps.tick.outcome == 'success' && env.DRY_RUN != 'true' && steps.tick.outputs.has_new != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/dawnfix/state.json
           key: dawnfix-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Hand the state to the save-state job
+        if: steps.tick.outputs.has_new == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dawnfix-state
+          path: ${{ runner.temp }}/dawnfix/state.json
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
 
       # findings.json holds redacted samples (none in phi_mode). It stays in this repo's
       # Actions storage, readable by anyone with read access to the repo, for 3 days.
@@ -556,9 +569,13 @@ jobs:
           delim="DAWNFIX_PROMPT_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
           { echo "text<<$delim"; cat "$file"; echo; echo "$delim"; } >> "$GITHUB_OUTPUT"
 
-      # The agent. Tools: read/edit files and run .dawnfix.yml's test.command, nothing else
-      # (no git, no gh: the Publish step below does all of that). Without a test command the
-      # agent gets no Bash at all and can only report issues.
+      # The agent. Tools: read files, edit files inside the checkout (Edit(./**), which also
+      # covers Write) and run .dawnfix.yml's test.command, nothing else (no git, no gh: the
+      # Publish step below does all of that). Without a test command the agent gets no Bash at
+      # all and can only report issues. No deny rule may cover the checkout: on GitHub's runners
+      # it lives under $HOME (/home/runner/work/...), so a deny on ~/** or //home/** refuses
+      # every edit (0.5.7 did). Outside the checkout nothing is allowed, so it is refused anyway;
+      # the denies name the places that matter (dotfiles, the runner's actions and scripts).
       # The action is given github.token (expires with the job), not the PR author token:
       # the action writes its token into .git/config, and a long-lived PAT must never be
       # readable from inside the agent's run.
@@ -577,7 +594,7 @@ jobs:
           claude_args: >-
             --model ${{ steps.ai.outputs.model }}
             --max-turns ${{ needs.read.outputs.max_turns }}
-            --allowedTools "Read,Edit,Write,Glob,Grep${{ env.TEST_CMD != '' && format(',Bash({0}:*)', env.TEST_CMD) || '' }}"
+            --allowedTools "Read,Glob,Grep,Edit(./**)${{ env.TEST_CMD != '' && format(',Bash({0}:*)', env.TEST_CMD) || '' }}"
             --disallowedTools "WebFetch,WebSearch,Bash(curl:*),Bash(wget:*),Bash(git:*),Bash(gh:*)"
             --setting-sources user
           settings: |
@@ -589,8 +606,9 @@ jobs:
                   "Bash(git:*)", "Bash(gh:*)",
                   "Read(./.git/**)", "Edit(./.git/**)", "Write(./.git/**)",
                   "Edit(./.dawnfix-publish/**)", "Write(./.dawnfix-publish/**)",
-                  "Edit(~/**)", "Write(~/**)", "Edit(//tmp/**)", "Write(//tmp/**)",
-                  "Edit(//home/**)", "Write(//home/**)", "Edit(//etc/**)", "Write(//etc/**)",
+                  "Edit(~/.*)", "Edit(~/.*/**)", "Edit(//tmp/**)", "Write(//tmp/**)",
+                  "Edit(//home/runner/work/_actions/**)", "Edit(//home/runner/work/_temp/**)",
+                  "Edit(//etc/**)", "Write(//etc/**)",
                   "Read(~/.gitconfig)", "Read(~/.config/gh/**)",
                   "Edit(./.github/**)", "Edit(./.dawnfix.yml)",
                   "Edit(./.claude/**)", "Edit(./.mcp.json)"
@@ -777,9 +795,12 @@ jobs:
           plan="$CAPTURE/plan.tsv"
           : > "$plan"
           echo 0 > "$CAPTURE/failed"
+          # No result: the job fails (and the save-state job does not run, so the next tick
+          # reports these findings again instead of counting them as known).
           if [ ! -f "$result" ]; then
-            echo "::warning::the fix run wrote no result.json; nothing published"
-            exit 0
+            echo "::error::the fix run wrote no result.json; nothing published"
+            printf '### Dawnfix fix: nothing published\n\nThe fix run wrote no result.json. The findings of this tick are not saved as known: the next tick reports them again.\n' >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 1
           fi
           if ! jq -e '.schema == "dawnfix.result/1" and (.results | type == "array")' "$result" > /dev/null 2>&1; then
             echo "::error::result.json is not a dawnfix.result/1 document; nothing published"
@@ -1204,10 +1225,11 @@ jobs:
           delim="DAWNFIX_PROMPT_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
           { echo "text<<$delim"; cat "$file"; echo; echo "$delim"; } >> "$GITHUB_OUTPUT"
 
-      # The agent. Tools: read files and write its report, nothing else: no Edit, no shell, no
-      # web (Edit is simply not allowed; the Edit(...) path rules also cover Write). The job
-      # has no write token for the code, so even a file the agent wrote outside
-      # .dawnfix-run/out/ goes nowhere.
+      # The agent. Tools: read files and write its report under .dawnfix-run/out/, nothing
+      # else: no shell, no web, no edit anywhere else (the one allow rule
+      # Edit(./.dawnfix-run/out/**) also covers Write; any other write is refused). No deny
+      # rule may cover .dawnfix-run/out/: on GitHub's runners the checkout lives under $HOME,
+      # and 0.5.7's ~/** and //home/** denies refused the report itself, so nothing was filed.
       - name: Diagnose
         id: claude
         uses: anthropics/claude-code-action@d70510b174a1244958df0b03166a54912811f3e6 # v1.0.264
@@ -1217,7 +1239,7 @@ jobs:
           claude_args: >-
             --model ${{ steps.ai.outputs.model }}
             --max-turns ${{ needs.read.outputs.max_turns }}
-            --allowedTools "Read,Glob,Grep,Write"
+            --allowedTools "Read,Glob,Grep,Edit(./.dawnfix-run/out/**)"
             --disallowedTools "Bash,WebFetch,WebSearch,NotebookEdit"
             --setting-sources user
           settings: |
@@ -1226,8 +1248,9 @@ jobs:
                 "deny": [
                   "Bash", "WebFetch", "WebSearch", "NotebookEdit",
                   "Read(./.git/**)", "Read(~/.gitconfig)", "Read(~/.config/gh/**)",
-                  "Edit(./.git/**)", "Write(./.git/**)", "Edit(~/**)", "Write(~/**)",
-                  "Edit(//tmp/**)", "Write(//tmp/**)", "Edit(//home/**)", "Write(//home/**)",
+                  "Edit(./.git/**)", "Write(./.git/**)", "Edit(~/.*)", "Edit(~/.*/**)",
+                  "Edit(//tmp/**)", "Write(//tmp/**)",
+                  "Edit(//home/runner/work/_actions/**)", "Edit(//home/runner/work/_temp/**)",
                   "Edit(./.github/**)", "Edit(./.dawnfix.yml)",
                   "Edit(./.claude/**)", "Edit(./.mcp.json)"
                 ]
@@ -1255,21 +1278,40 @@ jobs:
       #      "title": "<one line>", "severity": "critical|high|medium|low", "reason": "<code>"}]}
       # plus each issue body at out/<fingerprint>.md. Anything else the agent wrote is ignored:
       # this step never commits, pushes or opens a pull request.
+      # No result, or not a dawnfix.result/1 document: the job fails, with the reason and the
+      # tool calls the agent was refused in the job summary, and the save-state job does not
+      # run, so the next tick reports these findings again instead of counting them as known.
       - name: File issues
         if: steps.claude.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           result="$RUN_DIR/out/result.json"
           findings="$RUN_DIR/findings.json"
+          nothing_filed() {  # <reason>
+            echo "::error::$1; nothing filed"
+            denied=""
+            if [ -n "$EXECUTION_FILE" ] && [ -f "$EXECUTION_FILE" ] && [ ! -L "$EXECUTION_FILE" ]; then
+              denied=$(jq -r '[if type == "array" then .[] else . end | select(.type? == "result")] | last
+                | (.permission_denials // [])[] | "- \(.tool_name // "?") \(.tool_input.file_path // "")"' \
+                "$EXECUTION_FILE" 2>/dev/null | tr -cd '[:print:]\n' | head -20 || true)
+            fi
+            [ -z "$denied" ] || printf 'tool calls the agent was refused:\n%s\n' "$denied"
+            {
+              echo "### Dawnfix diagnose: nothing filed"
+              echo
+              echo "$1. The findings of this tick are not saved as known: the next tick reports them again."
+              if [ -n "$denied" ]; then echo; echo "Tool calls the agent was refused:"; echo; echo "$denied"; fi
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 1
+          }
           if [ ! -f "$result" ]; then
-            echo "::warning::the diagnose run wrote no result.json; nothing filed"
-            exit 0
+            nothing_filed "the diagnose run wrote no result.json"
           fi
           if ! jq -e '.schema == "dawnfix.result/1" and (.results | type == "array")' "$result" > /dev/null 2>&1; then
-            echo "::error::result.json is not a dawnfix.result/1 document; nothing filed"
-            exit 1
+            nothing_filed "result.json is not a dawnfix.result/1 document"
           fi
           # No git here: this step holds a token, and the agent's .git is not to be trusted.
           # Its report is read as data, regular files only, never through a symlink.
@@ -1332,6 +1374,33 @@ jobs:
             fi
           done
           echo "dawnfix: $filed new issue(s) filed"
+
+  # The state of a tick that found something new (known fingerprints, baselines), saved only
+  # when the agent's job handled it: the diagnose job filed its issues, or the publish job its
+  # PRs and issues. When the agent's job fails, writes no result or is skipped (the daily PR
+  # cap), this does not run: the cache keeps the previous state, and the next tick reports
+  # those fingerprints again.
+  save-state:
+    name: save state (after the agent)
+    needs: [read, diagnose, publish]
+    if: >-
+      always() && github.event_name != 'pull_request' && needs.read.result == 'success' &&
+      needs.read.outputs.has_new == 'true' &&
+      (needs.diagnose.result == 'success' || needs.publish.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: dawnfix-state
+          path: ${{ runner.temp }}/dawnfix
+
+      - name: Save state
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/dawnfix/state.json
+          key: dawnfix-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   # A dawnfix/<fingerprint> PR was merged or closed: tell the hosted service, so the status
   # page can show the acceptance rate. Same-repo branches only (fork PRs get no secrets).

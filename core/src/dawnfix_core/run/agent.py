@@ -11,6 +11,7 @@ Artifact (the --out directory, written only after the agent has exited):
   agent.patch    fix mode: the agent's file changes, read with a .git the agent never saw
   run/           result.json and the <fingerprint>.md bodies, regular files only
 """
+import fnmatch
 import hashlib
 import json
 import os
@@ -40,10 +41,14 @@ PROMPTS_URL = "https://raw.githubusercontent.com/dawnfix/dawnfix/{ref}/prompts/c
 RUN_DIR = ".dawnfix-run"
 
 # --- the same restrictions as the reusable workflow (tests/e2e/test_run_engine.py compares) ---
-FIX_ALLOWED = ["Read", "Edit", "Write", "Glob", "Grep"]
+# Edits only inside the checkout (the agent runs there; Edit rules also cover Write). Anything
+# else is not allowed, so it is refused: no deny rule needs to cover the rest of the machine,
+# and none may cover the checkout (0.5.7's ~/** and //home/** did on GitHub's runners, where
+# the checkout lives under $HOME, and refused every edit, the agent's report included).
+FIX_ALLOWED = ["Read", "Glob", "Grep", "Edit(./**)"]
 FIX_DISALLOWED = ["WebFetch", "WebSearch", "Bash(curl:*)", "Bash(wget:*)", "Bash(git:*)", "Bash(gh:*)",
                   "Bash(glab:*)"]
-DIAGNOSE_ALLOWED = ["Read", "Glob", "Grep", "Write"]
+DIAGNOSE_ALLOWED = ["Read", "Glob", "Grep", "Edit(./.dawnfix-run/out/**)"]
 DIAGNOSE_DISALLOWED = ["Bash", "WebFetch", "WebSearch", "NotebookEdit"]
 # Edits the agent must never make: CI config of every supported CI, besides the workflow's own.
 CI_CONFIG_DENY = ["Edit(./.gitlab-ci.yml)", "Edit(./bitbucket-pipelines.yml)", "Edit(./.circleci/**)"]
@@ -51,14 +56,17 @@ CI_CONFIG_DENY = ["Edit(./.gitlab-ci.yml)", "Edit(./bitbucket-pipelines.yml)", "
 ENV_DUMP_DENY = ["Read(//proc/**)", "Read(//sys/**)", "Bash(env:*)", "Bash(printenv:*)", "Bash(export:*)",
                  "Bash(set:*)", "Bash(declare:*)", "Bash(typeset:*)", "Bash(compgen:*)", "Bash(cat /proc:*)",
                  "Bash(strings /proc:*)", "Bash(ps:*)"]
+# Places outside the checkout that matter: the home's dotfiles and dot directories (shell,
+# git and tool config), /tmp, and the GitHub runner's actions and step scripts.
+OUTSIDE_DENY = ["Edit(~/.*)", "Edit(~/.*/**)", "Edit(//tmp/**)", "Write(//tmp/**)",
+                "Edit(//home/runner/work/_actions/**)", "Edit(//home/runner/work/_temp/**)"]
 FIX_DENY = [
     "WebFetch", "WebSearch",
     "Bash(curl:*)", "Bash(wget:*)", "Bash(nc:*)", "Bash(ssh:*)",
     "Bash(git:*)", "Bash(gh:*)", "Bash(glab:*)",
     "Read(./.git/**)", "Edit(./.git/**)", "Write(./.git/**)",
     "Edit(./.dawnfix-publish/**)", "Write(./.dawnfix-publish/**)",
-    "Edit(~/**)", "Write(~/**)", "Edit(//tmp/**)", "Write(//tmp/**)",
-    "Edit(//home/**)", "Write(//home/**)", "Edit(//etc/**)", "Write(//etc/**)",
+    *OUTSIDE_DENY, "Edit(//etc/**)", "Write(//etc/**)",
     "Read(~/.gitconfig)", "Read(~/.config/gh/**)",
     "Edit(./.github/**)", "Edit(./.dawnfix.yml)",
     "Edit(./.claude/**)", "Edit(./.mcp.json)",
@@ -68,8 +76,7 @@ FIX_DENY = [
 DIAGNOSE_DENY = [
     "Bash", "WebFetch", "WebSearch", "NotebookEdit",
     "Read(./.git/**)", "Read(~/.gitconfig)", "Read(~/.config/gh/**)",
-    "Edit(./.git/**)", "Write(./.git/**)", "Edit(~/**)", "Write(~/**)",
-    "Edit(//tmp/**)", "Write(//tmp/**)", "Edit(//home/**)", "Write(//home/**)",
+    "Edit(./.git/**)", "Write(./.git/**)", *OUTSIDE_DENY,
     "Edit(./.github/**)", "Edit(./.dawnfix.yml)",
     "Edit(./.claude/**)", "Edit(./.mcp.json)",
     *CI_CONFIG_DENY,
@@ -173,16 +180,19 @@ def child_env(env, key: str, autonomy: str, pass_env=()) -> dict:
 
 def _covering_workdir(rules, workdir: Path, home: str) -> list:
     """Outside-the-workspace denies that would also cover the workspace itself (a CI whose
-    checkout lives under /home or /tmp): dropped, so the agent can still edit the repo."""
-    wd = str(workdir.resolve())
+    checkout lives under /tmp, or in a dot directory of $HOME): dropped, so the agent can
+    still edit the repo and write its report."""
+    wd = workdir.resolve()
+    here = [str(wd), *(str(p) for p in wd.parents)]
     dropped = []
     for r in rules:
-        m = re.match(r"^(Edit|Write)\((//|~/)(.*)\*\*\)$", r)
+        m = re.match(r"^(Edit|Write)\((//|~/)(.*)\)$", r)
         if not m:
             continue
-        base = ("/" + m.group(3)) if m.group(2) == "//" else os.path.join(home, m.group(3))
+        pat = re.sub(r"/?\*\*$", "", m.group(3))
+        base = ("/" + pat) if m.group(2) == "//" else os.path.join(home, pat)
         base = base.rstrip("/")
-        if base and (wd == base or wd.startswith(base + "/")):
+        if base and any(fnmatch.fnmatchcase(p, base) for p in here):
             dropped.append(r)
     return dropped
 

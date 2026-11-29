@@ -127,7 +127,7 @@ def test_fix_runs_claude_with_the_workflow_restrictions_and_captures_a_patch(set
     argv = rec["argv"]
     assert argv[0] == "-p" and argv[argv.index("--model") + 1] == "sonnet"
     assert argv[argv.index("--max-turns") + 1] == "30"
-    assert argv[argv.index("--allowedTools") + 1] == "Read,Edit,Write,Glob,Grep,Bash(npm test:*)"
+    assert argv[argv.index("--allowedTools") + 1] == "Read,Glob,Grep,Edit(./**),Bash(npm test:*)"
     assert "Bash(git:*)" in argv[argv.index("--disallowedTools") + 1]
     assert argv[argv.index("--setting-sources") + 1] == "user" and "--strict-mcp-config" in argv
     assert argv[argv.index("--output-format") + 1] == "json"
@@ -156,7 +156,7 @@ def test_diagnose_has_no_shell_no_patch(setup):
     s["http"].answers = [(("GET", "https://raw.githubusercontent.com/"), (200, "<!-- dawnfix:ci-prompt diagnose -->\nx\n"))]
     assert go(s, mode="diagnose", fake="diagnose") == 0
     argv = json.loads((s["tmp"] / "record.json").read_text())["argv"]
-    assert argv[argv.index("--allowedTools") + 1] == "Read,Glob,Grep,Write"
+    assert argv[argv.index("--allowedTools") + 1] == "Read,Glob,Grep,Edit(./.dawnfix-run/out/**)"
     assert argv[argv.index("--disallowedTools") + 1].startswith("Bash,")
     assert not (s["tmp"] / "out" / "agent.patch").exists()
     assert (s["tmp"] / "out" / "run" / "result.json").exists()
@@ -165,17 +165,37 @@ def test_diagnose_has_no_shell_no_patch(setup):
 def test_settings_deny_git_outside_and_ci_config(setup):
     _, _, settings = agent.tools("fix", "npm test")
     deny = settings["permissions"]["deny"]
-    for rule in ("Edit(./.git/**)", "Write(~/**)", "Edit(./.gitlab-ci.yml)", "Edit(./bitbucket-pipelines.yml)",
+    for rule in ("Edit(./.git/**)", "Edit(~/.*/**)", "Edit(./.gitlab-ci.yml)", "Edit(./bitbucket-pipelines.yml)",
                  "Edit(./.circleci/**)", "Edit(./.github/**)"):
         assert rule in deny
     assert settings["sandbox"]["failIfUnavailable"] is True and settings["sandbox"]["network"]["strictAllowlist"] is True
 
 
 def test_a_checkout_under_home_keeps_its_edits_allowed(setup, capsys):
+    """GitHub's runners check out under $HOME (/home/runner/work/...). 0.5.7 denied ~/** and
+    //home/**, which covered the checkout: every edit, the agent's report included, was refused."""
     s = setup
     s["env"]["HOME"] = str(s["tmp"])
     assert go(s) == 0
-    assert "Edit(~/**)" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Edit(~/" not in err  # nothing had to be dropped: no deny covers a checkout in $HOME
+    for mode in ("fix", "diagnose"):
+        allowed, _, settings = agent.tools(mode, "npm test")
+        deny = settings["permissions"]["deny"]
+        for rule in ("Edit(~/**)", "Write(~/**)", "Edit(//home/**)", "Write(//home/**)"):
+            assert rule not in deny, (mode, rule)
+        home = Path("/home/runner")
+        assert agent._covering_workdir(deny, home / "work" / "app" / "app", str(home)) == []
+    assert "Edit(./.dawnfix-run/out/**)" in agent.tools("diagnose", None)[0].split(",")
+
+
+def test_denies_that_cover_the_checkout_are_dropped(tmp_path):
+    home = tmp_path / "h"
+    deny = agent.tools("fix", None)[2]["permissions"]["deny"]
+    assert set(agent._covering_workdir(deny, home / ".cache" / "ci" / "app", str(home))) == {"Edit(~/.*)", "Edit(~/.*/**)"}
+    if Path("/tmp").resolve() == Path("/tmp"):  # not on macOS, where /tmp is /private/tmp
+        assert set(agent._covering_workdir(deny, Path("/tmp/ci/app"), str(home))) == {"Edit(//tmp/**)", "Write(//tmp/**)"}
+    assert agent._covering_workdir(deny, home / "work" / "app", str(home)) == []
 
 
 def test_a_tampered_snapshot_captures_nothing(setup, capsys):
@@ -385,3 +405,14 @@ def test_the_log_shows_turns_tokens_and_cost_from_the_json_result():
     assert lines[1] == "tokens: input 100, output 2000, cache read 30000, cache write 4000; cost $0.4321"
     assert lines[2:] == ["Opened a fix.", "Done."]
     assert agent.agent_log("plain\ntext") == ["plain", "text"]
+
+
+def test_no_result_is_a_failed_publish_not_a_quiet_one(tmp_path, capsys):
+    """No result.json from the agent: the publish stage fails (exit 1 in run_publish), so the
+    CI does not save the state and the next tick reports the same findings again."""
+    from dawnfix_core.run.publish import plan_fix, publish_diagnose
+    (tmp_path / "run").mkdir()
+    assert publish_diagnose(tmp_path, {}, None, "github", "u", tmp_path / "b") == (0, True)
+    assert plan_fix(tmp_path, tmp_path, {}, "", "draft-pr", None, 1, "u", tmp_path / "b", tmp_path) == ([], True)
+    err = capsys.readouterr().err
+    assert "error: the diagnose run wrote no result.json" in err and "error: the fix run wrote no result.json" in err
