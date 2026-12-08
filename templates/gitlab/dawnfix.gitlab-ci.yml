@@ -68,7 +68,7 @@ spec:
 # only when DAWNFIX_RUN is "true", so your other pipelines are untouched.
 
 variables:
-  DAWNFIX_VERSION: "0.7.0"
+  DAWNFIX_VERSION: "0.7.1"
   DAWNFIX_AI_MODEL: ""          # default sonnet
   DAWNFIX_BASELINE: ""          # "true": record what is failing now, open nothing
   DAWNFIX_DRY_RUN: ""           # "true": print what would leave your cloud, send nothing
@@ -90,8 +90,8 @@ variables:
     echo "dawnfix: TEST BUILD: installing $[[ inputs.pip_spec ]] (the pip_spec input), not the hash-pinned release"
     /opt/dawnfix/bin/pip install --quiet --disable-pip-version-check "$[[ inputs.pip_spec ]]${DAWNFIX_PIP_EXTRA}"
   else
-    req=ci.txt want=bf2e22c7c86f5d5bfd60f21a3b33c12d51b8fd64bf4a78724cd8187797fbafec # pin: requirements
-    if [ -n "$DAWNFIX_PIP_EXTRA" ]; then req=ci-gcp.txt want=c6a8d3a5f72f80913050e48854b0ece71d9d1257a0ec6346b836b45a06340bee; fi # pin: requirements-gcp
+    req=ci.txt want=0dc2656b36b52354683a252fd666cf82b8727156f8688c914b901254f94ab7d2 # pin: requirements
+    if [ -n "$DAWNFIX_PIP_EXTRA" ]; then req=ci-gcp.txt want=b0a549d88f2d5c36d5d17aeeabaf42ee5e46ad08560b09654b26b7d23527eb5e; fi # pin: requirements-gcp
     python3 -c 'import hashlib, sys, urllib.request as u
   tag, path, want, dest = sys.argv[1:5]
   try:

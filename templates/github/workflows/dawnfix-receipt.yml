@@ -84,9 +84,9 @@ permissions: {}
 # release's exact commit, whose SHA-256 is pinned below at release time (tools/pin-release.mjs).
 # CORE_REF: optional, the release's full commit SHA, when the job cannot find it itself.
 env:
-  DAWNFIX_VERSION: "0.7.0"
+  DAWNFIX_VERSION: "0.7.1"
   CORE_REF: ${{ vars.DAWNFIX_CORE_REF }}
-  PIN_REQUIREMENTS: "bf2e22c7c86f5d5bfd60f21a3b33c12d51b8fd64bf4a78724cd8187797fbafec" # pin: requirements
+  PIN_REQUIREMENTS: "0dc2656b36b52354683a252fd666cf82b8727156f8688c914b901254f94ab7d2" # pin: requirements
 
 jobs:
   # Only successful deploys to the production environment; every other deployment

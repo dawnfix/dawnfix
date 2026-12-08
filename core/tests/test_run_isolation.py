@@ -539,6 +539,9 @@ def test_the_sandbox_probe_says_whether_bwrap_can_start():
     assert "can create namespaces" in agent.sandbox_probe(which=lambda n: "/usr/bin/bwrap", probe=lambda c: True)
     line = agent.sandbox_probe(which=lambda n: "/usr/bin/bwrap", probe=lambda c: False)
     assert "cannot create namespaces" in line and "Bash tool is refused" in line
+    # bwrap starts, but a namespace inside it is refused (Ubuntu 26.04's own bwrap profile)
+    line = agent.sandbox_probe(which=lambda n: "/usr/bin/bwrap", probe=lambda c: "unshare" not in c)
+    assert "not a namespace inside its own" in line and "can start" not in line
 
 
 def test_bitbucket_needs_the_network_sandbox_in_fix_mode():

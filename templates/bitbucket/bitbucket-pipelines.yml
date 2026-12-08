@@ -71,7 +71,7 @@ definitions:
         caches: [dawnfix-state]
         script:
           - &dawnfix-install |
-            export DAWNFIX_VERSION="0.7.0"
+            export DAWNFIX_VERSION="0.7.1"
             [ -z "$DAWNFIX_GCP_WIF_PROVIDER" ] || DAWNFIX_PIP_EXTRA="[gcp]"
             python3 -m venv /opt/dawnfix
             if [ -n "$DAWNFIX_PIP_SPEC" ]; then
@@ -82,8 +82,8 @@ definitions:
             else
               # dawnfix and every dependency, each with its hash: templates/requirements/ci.txt (or
               # ci-gcp.txt) from the commit of the tag, with the SHA-256 pinned here at release time.
-              req=ci.txt want=bf2e22c7c86f5d5bfd60f21a3b33c12d51b8fd64bf4a78724cd8187797fbafec # pin: requirements
-              if [ -n "$DAWNFIX_PIP_EXTRA" ]; then req=ci-gcp.txt want=c6a8d3a5f72f80913050e48854b0ece71d9d1257a0ec6346b836b45a06340bee; fi # pin: requirements-gcp
+              req=ci.txt want=0dc2656b36b52354683a252fd666cf82b8727156f8688c914b901254f94ab7d2 # pin: requirements
+              if [ -n "$DAWNFIX_PIP_EXTRA" ]; then req=ci-gcp.txt want=b0a549d88f2d5c36d5d17aeeabaf42ee5e46ad08560b09654b26b7d23527eb5e; fi # pin: requirements-gcp
               python3 -c 'import hashlib, sys, urllib.request as u
             tag, path, want, dest = sys.argv[1:5]
             try:

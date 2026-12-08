@@ -171,10 +171,10 @@ permissions: {}
 # tools/pin-release.mjs. A moved tag or another commit fails closed: nothing runs.
 # CORE_REF: optional, the release's full commit SHA, when the job cannot find it itself.
 env:
-  DAWNFIX_VERSION: "0.7.0"
+  DAWNFIX_VERSION: "0.7.1"
   CORE_REF: ${{ inputs.core-ref }}
-  PIN_REQUIREMENTS: "bf2e22c7c86f5d5bfd60f21a3b33c12d51b8fd64bf4a78724cd8187797fbafec" # pin: requirements
-  PIN_REQUIREMENTS_GCP: "c6a8d3a5f72f80913050e48854b0ece71d9d1257a0ec6346b836b45a06340bee" # pin: requirements-gcp
+  PIN_REQUIREMENTS: "0dc2656b36b52354683a252fd666cf82b8727156f8688c914b901254f94ab7d2" # pin: requirements
+  PIN_REQUIREMENTS_GCP: "b0a549d88f2d5c36d5d17aeeabaf42ee5e46ad08560b09654b26b7d23527eb5e" # pin: requirements-gcp
   PIN_PROMPT_FIX: "597ada3be6597b59c6fecf9bea42b4edcfaa08b38ca7683ea95b29f5379d4f01" # pin: prompt-fix
   PIN_PROMPT_DIAGNOSE: "7839c237460aa198afa73c333a967c8cfe5f3d35d23576153b99f6c84b36d439" # pin: prompt-diagnose
 
@@ -666,12 +666,27 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap socat
-          # Ubuntu 24.04+ blocks unprivileged user namespaces; allow them for bwrap only.
+          # Ubuntu 24.04+ blocks unprivileged user namespaces; allow them for bwrap only. Ubuntu
+          # 26.04 (ubuntu-latest since Dec 2026) also ships its own `bwrap` profile, which strips
+          # capabilities from what bwrap starts: Claude Code's seccomp helper inside the sandbox
+          # then cannot make its nested namespace ("apply-seccomp: write /proc/self/setgroups:
+          # Permission denied") and the test command never runs. Unload that profile first.
           if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+            { grep -l -E '^ *profile +(bwrap|unpriv_bwrap)[ {]' /etc/apparmor.d/* 2>/dev/null || true; } | while IFS= read -r f; do
+              sudo apparmor_parser -R "$f" 2>/dev/null || true
+              sudo mv "$f" "$f.dawnfix-off"
+            done
             printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
-              'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '  include if exists <local/bwrap>' '}' \
-              | sudo tee /etc/apparmor.d/bwrap > /dev/null
-            sudo systemctl reload apparmor
+              'profile dawnfix-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' \
+              | sudo tee /etc/apparmor.d/dawnfix-bwrap > /dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/dawnfix-bwrap
+          fi
+          # What the sandbox needs: a user namespace made inside bwrap's (the seccomp helper's).
+          if bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent \
+              -- unshare --user --map-root-user --pid --fork --mount --mount-proc true; then
+            echo "sandbox prerequisite: bwrap and a namespace inside it work; Claude Code's sandbox can start"
+          else
+            echo "::warning::bwrap cannot make a namespace inside its own here, so Claude Code's sandbox cannot run the test command; the fix job can only open issues"
           fi
 
       # The AI settings: the provider (claude, the only one today), the model and which secret

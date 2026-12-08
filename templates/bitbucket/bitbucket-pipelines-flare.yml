@@ -37,7 +37,7 @@ pipelines:
           max-time: 15
           script:
             - |
-              export DAWNFIX_VERSION="0.7.0"
+              export DAWNFIX_VERSION="0.7.1"
               export npm_config_ignore_scripts=true npm_config_update_notifier=false npm_config_fund=false
               out=.dawnfix-out/flare; mkdir -p "$out"
               if [ -z "$FLARE_CLOUDFLARE_API_TOKEN$FLARE_CLOUDFLARE_API_TOKEN_2$FLARE_CLOUDFLARE_API_TOKEN_3$FLARE_CLOUDFLARE_API_TOKEN_4$FLARE_CLOUDFLARE_API_TOKEN_5" ]; then
@@ -75,7 +75,7 @@ pipelines:
                 else
                   # dawnfix and every dependency, each with its hash (templates/requirements/ci.txt of the tag's
                   # commit, whose SHA-256 is pinned here at release time).
-                  want=bf2e22c7c86f5d5bfd60f21a3b33c12d51b8fd64bf4a78724cd8187797fbafec # pin: requirements
+                  want=0dc2656b36b52354683a252fd666cf82b8727156f8688c914b901254f94ab7d2 # pin: requirements
                   python3 -c 'import hashlib, sys, urllib.request as u
                 tag, path, want, dest = sys.argv[1:5]
                 try:

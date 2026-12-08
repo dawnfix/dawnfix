@@ -709,9 +709,16 @@ def sandbox_probe(which=shutil.which, probe=None) -> str:
     if not bwrap:
         return "sandbox prerequisite: bwrap not installed; Claude Code's sandbox cannot start (with failIfUnavailable its Bash tool is refused)"
     probe = probe or _probe
-    ok = probe([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-all", "--die-with-parent", "true"])
-    return ("sandbox prerequisite: bwrap can create namespaces here; Claude Code's sandbox can start" if ok else
-            "sandbox prerequisite: bwrap cannot create namespaces here; Claude Code's sandbox cannot start (with failIfUnavailable its Bash tool is refused)")
+    outer = [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-all", "--die-with-parent"]
+    if not probe(outer + ["true"]):
+        return "sandbox prerequisite: bwrap cannot create namespaces here; Claude Code's sandbox cannot start (with failIfUnavailable its Bash tool is refused)"
+    # Claude Code's seccomp helper makes a user namespace of its own inside bwrap's. An AppArmor
+    # profile that lets bwrap in but strips its children (Ubuntu 26.04's own `bwrap`) refuses
+    # that one: "apply-seccomp: write /proc/self/setgroups: Permission denied".
+    if not probe(outer + ["--", "unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount", "--mount-proc", "true"]):
+        return ("sandbox prerequisite: bwrap can create namespaces here, but not a namespace inside its own; Claude Code's "
+                "sandbox starts and every command in it fails (Ubuntu 24.04+: an AppArmor profile must grant bwrap userns)")
+    return "sandbox prerequisite: bwrap can create namespaces here, and one inside its own; Claude Code's sandbox can start"
 
 
 def job_isolation_refusals(env, workdir: Path, system_gitconfig: Path = SYSTEM_GITCONFIG) -> list[str]:

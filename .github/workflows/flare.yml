@@ -94,7 +94,7 @@ permissions: {}
 # below at release time (tools/pin-release.mjs): it runs with your Cloudflare tokens.
 # CORE_REF: optional, the release's full commit SHA, when the job cannot find it itself.
 env:
-  DAWNFIX_VERSION: "0.7.0"
+  DAWNFIX_VERSION: "0.7.1"
   CORE_REF: ${{ inputs.core-ref }}
   PIN_FLARE_CLI: "e4e71bdd0f5030b734500b56300c7ed1446fdb9151f6fe5fa7903c459c5a2931" # pin: flare-cli
 
